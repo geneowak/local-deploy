@@ -10,7 +10,9 @@ import (
 
 	"github.com/geneowak/local-deploy/internal/config"
 	"github.com/geneowak/local-deploy/internal/drivers"
+	"github.com/geneowak/local-deploy/internal/server"
 	"github.com/geneowak/local-deploy/internal/setup"
+	"github.com/geneowak/local-deploy/internal/transport"
 	"github.com/geneowak/local-deploy/internal/ui"
 )
 
@@ -51,28 +53,16 @@ func DefaultHandlers() CommandHandlers {
 		return fmt.Errorf("subcommand %q is scheduled for a subsequent implementation phase", name)
 	}
 	return CommandHandlers{
-		Setup: runDefaultSetup,
-		Check: func(_ context.Context, _ drivers.AppDriver, _ *GlobalOptions, _ *config.Config, _ map[string]string, _ string) error {
-			return notImplemented("check")
-		},
-		Init: func(_ context.Context, _ drivers.AppDriver, _ *GlobalOptions, _ *config.Config, _ map[string]string, _ string) error {
-			return notImplemented("init")
-		},
-		Deploy: func(_ context.Context, _ drivers.AppDriver, _ *GlobalOptions, _ *config.Config, _ map[string]string, _ string) error {
-			return notImplemented("deploy")
-		},
-		Status: func(_ context.Context, _ drivers.AppDriver, _ *GlobalOptions, _ *config.Config, _ StatusFlags) error {
-			return notImplemented("status")
-		},
+		Setup:  runDefaultSetup,
+		Check:  runDefaultCheck,
+		Init:   runDefaultInit,
+		Deploy: runDefaultDeploy,
+		Status: runDefaultStatus,
 		Rollback: func(_ context.Context, _ drivers.AppDriver, _ *GlobalOptions, _ *config.Config, _ drivers.RollbackDecision) error {
 			return notImplemented("rollback")
 		},
-		SSL: func(_ context.Context, _ drivers.AppDriver, _ *GlobalOptions, _ *config.Config) error {
-			return notImplemented("ssl")
-		},
-		Logs: func(_ context.Context, _ drivers.AppDriver, _ *GlobalOptions, _ *config.Config, _ LogsFlags) error {
-			return notImplemented("logs")
-		},
+		SSL:  runDefaultSSL,
+		Logs: runDefaultLogs,
 		Destroy: func(_ context.Context, _ drivers.AppDriver, _ *GlobalOptions, _ *config.Config) error {
 			return notImplemented("destroy")
 		},
@@ -391,4 +381,163 @@ func runDefaultSetup(_ context.Context, drv drivers.AppDriver, global *GlobalOpt
 		fmt.Fprintln(out, "Updated .gitignore with .env.deploy* protection rules.")
 	}
 	return nil
+}
+
+func openHostClient(ctx context.Context, cfg *config.Config, global *GlobalOptions) (server.HostClient, error) {
+	in := global.Stdin()
+	out := global.Stdout()
+
+	var trustPrompt func(host, keyType, fingerprint string) (bool, error)
+	var passPrompt func(keyPath string) ([]byte, error)
+	var sudoPrompt func() (string, error)
+
+	if !global.NoTTY {
+		trustPrompt = func(host, keyType, fingerprint string) (bool, error) {
+			prompt := fmt.Sprintf("Unknown SSH host %s (%s %s). Trust and add to known_hosts?", host, keyType, fingerprint)
+			return ui.ConfirmYesNo(in, out, prompt)
+		}
+		passPrompt = func(keyPath string) ([]byte, error) {
+			pw, err := ui.PromptSecret(in, out, fmt.Sprintf("Enter passphrase for SSH key %s: ", keyPath))
+			return []byte(pw), err
+		}
+		sudoPrompt = func() (string, error) {
+			return ui.PromptSecret(in, out, fmt.Sprintf("[sudo] password for %s@%s: ", cfg.User, cfg.Host))
+		}
+	}
+
+	hostKeyCB, err := transport.BuildHostKeyCallback("", trustPrompt)
+	if err != nil {
+		return nil, err
+	}
+
+	cli, err := transport.Dial(ctx, transport.ClientOptions{
+		Host: cfg.Host,
+		Port: cfg.Port,
+		User: cfg.User,
+		AuthProvider: &transport.KeyAuthProvider{
+			ExplicitKeyPath:  cfg.SSHKeyPath,
+			PassphrasePrompt: passPrompt,
+		},
+		HostKeyCallback: hostKeyCB,
+		SudoPrompt:      sudoPrompt,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return server.WrapTransport(cli), nil
+}
+
+func runDefaultCheck(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config, appEnv map[string]string, projectDir string) error {
+	cli, err := openHostClient(ctx, cfg, global)
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+
+	return server.RunCheck(ctx, server.CheckOptions{
+		Driver:     drv,
+		Config:     cfg,
+		AppEnv:     appEnv,
+		ProjectDir: projectDir,
+		Client:     cli,
+		Console:    ui.NewConsole(global.Stdout(), global.NoTTY),
+	})
+}
+
+func runDefaultInit(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config, appEnv map[string]string, projectDir string) error {
+	cli, err := openHostClient(ctx, cfg, global)
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+
+	return server.RunInit(ctx, server.InitOptions{
+		Driver:     drv,
+		Config:     cfg,
+		AppEnv:     appEnv,
+		ProjectDir: projectDir,
+		Client:     cli,
+		Console:    ui.NewConsole(global.Stdout(), global.NoTTY),
+		In:         global.Stdin(),
+		NoTTY:      global.NoTTY,
+	})
+}
+
+func runDefaultDeploy(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config, appEnv map[string]string, projectDir string) error {
+	cli, err := openHostClient(ctx, cfg, global)
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+
+	return server.RunDeploy(ctx, server.DeployOptions{
+		Driver:     drv,
+		Config:     cfg,
+		AppEnv:     appEnv,
+		ProjectDir: projectDir,
+		Client:     cli,
+		Console:    ui.NewConsole(global.Stdout(), global.NoTTY),
+		In:         global.Stdin(),
+		Verbose:    global.Verbose,
+		NoTTY:      global.NoTTY,
+	})
+}
+
+func runDefaultStatus(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config, flags StatusFlags) error {
+	cli, err := openHostClient(ctx, cfg, global)
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+
+	_, err = server.RunStatus(ctx, server.StatusOptions{
+		Driver:  drv,
+		Config:  cfg,
+		Client:  cli,
+		Console: ui.NewConsole(global.Stdout(), global.NoTTY),
+		Out:     global.Stdout(),
+		JSON:    flags.JSON,
+	})
+	return err
+}
+
+func runDefaultSSL(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config) error {
+	projectDir, err := global.ResolveProjectDir()
+	if err != nil {
+		return err
+	}
+	cli, err := openHostClient(ctx, cfg, global)
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+
+	return server.RunSSL(ctx, server.SSLOptions{
+		Driver:     drv,
+		Config:     cfg,
+		ProjectDir: projectDir,
+		Client:     cli,
+		Console:    ui.NewConsole(global.Stdout(), global.NoTTY),
+		In:         global.Stdin(),
+		NoTTY:      global.NoTTY,
+	})
+}
+
+func runDefaultLogs(ctx context.Context, _ drivers.AppDriver, global *GlobalOptions, cfg *config.Config, flags LogsFlags) error {
+	cli, err := openHostClient(ctx, cfg, global)
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+
+	return server.RunLogs(ctx, server.LogsOptions{
+		Config:  cfg,
+		Client:  cli,
+		Follow:  flags.Follow,
+		Tail:    flags.Tail,
+		Service: flags.Service,
+		All:     flags.All,
+		Stdout:  global.Stdout(),
+		Stderr:  global.Stderr(),
+	})
 }

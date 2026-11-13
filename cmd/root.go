@@ -49,6 +49,14 @@ func (g *GlobalOptions) Stdout() io.Writer {
 	return os.Stdout
 }
 
+// Stderr returns the configured error writer or os.Stderr.
+func (g *GlobalOptions) Stderr() io.Writer {
+	if g.ErrOut != nil {
+		return g.ErrOut
+	}
+	return os.Stderr
+}
+
 // ResolveProjectDir returns the configured project directory or os.Getwd().
 func (g *GlobalOptions) ResolveProjectDir() (string, error) {
 	if g.ProjectDir != "" {
