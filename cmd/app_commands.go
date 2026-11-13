@@ -47,28 +47,19 @@ type CommandHandlers struct {
 	Cleanup  func(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config) error
 }
 
-// DefaultHandlers returns the production handler table (wired progressively across Phases 2–6).
+// DefaultHandlers returns the production handler table for all <app-type> subcommands.
 func DefaultHandlers() CommandHandlers {
-	notImplemented := func(name string) error {
-		return fmt.Errorf("subcommand %q is scheduled for a subsequent implementation phase", name)
-	}
 	return CommandHandlers{
-		Setup:  runDefaultSetup,
-		Check:  runDefaultCheck,
-		Init:   runDefaultInit,
-		Deploy: runDefaultDeploy,
-		Status: runDefaultStatus,
-		Rollback: func(_ context.Context, _ drivers.AppDriver, _ *GlobalOptions, _ *config.Config, _ drivers.RollbackDecision) error {
-			return notImplemented("rollback")
-		},
-		SSL:  runDefaultSSL,
-		Logs: runDefaultLogs,
-		Destroy: func(_ context.Context, _ drivers.AppDriver, _ *GlobalOptions, _ *config.Config) error {
-			return notImplemented("destroy")
-		},
-		Cleanup: func(_ context.Context, _ drivers.AppDriver, _ *GlobalOptions, _ *config.Config) error {
-			return notImplemented("cleanup")
-		},
+		Setup:    runDefaultSetup,
+		Check:    runDefaultCheck,
+		Init:     runDefaultInit,
+		Deploy:   runDefaultDeploy,
+		Status:   runDefaultStatus,
+		Rollback: runDefaultRollback,
+		SSL:      runDefaultSSL,
+		Logs:     runDefaultLogs,
+		Destroy:  runDefaultDestroy,
+		Cleanup:  runDefaultCleanup,
 	}
 }
 
@@ -539,5 +530,56 @@ func runDefaultLogs(ctx context.Context, _ drivers.AppDriver, global *GlobalOpti
 		All:     flags.All,
 		Stdout:  global.Stdout(),
 		Stderr:  global.Stderr(),
+	})
+}
+
+func runDefaultRollback(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config, _ drivers.RollbackDecision) error {
+	cli, err := openHostClient(ctx, cfg, global)
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+
+	return server.RunRollback(ctx, server.RollbackOptions{
+		Driver:  drv,
+		Config:  cfg,
+		Client:  cli,
+		Console: ui.NewConsole(global.Stdout(), global.NoTTY),
+		In:      global.Stdin(),
+		NoTTY:   global.NoTTY,
+	})
+}
+
+func runDefaultDestroy(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config) error {
+	cli, err := openHostClient(ctx, cfg, global)
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+
+	return server.RunDestroy(ctx, server.DestroyOptions{
+		Driver:  drv,
+		Config:  cfg,
+		Client:  cli,
+		Console: ui.NewConsole(global.Stdout(), global.NoTTY),
+		In:      global.Stdin(),
+		NoTTY:   global.NoTTY,
+	})
+}
+
+func runDefaultCleanup(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config) error {
+	cli, err := openHostClient(ctx, cfg, global)
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+
+	return server.RunCleanup(ctx, server.CleanupOptions{
+		Driver:  drv,
+		Config:  cfg,
+		Client:  cli,
+		Console: ui.NewConsole(global.Stdout(), global.NoTTY),
+		In:      global.Stdin(),
+		NoTTY:   global.NoTTY,
 	})
 }
