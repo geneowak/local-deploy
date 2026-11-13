@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/geneowak/local-deploy/internal/config"
 	"github.com/geneowak/local-deploy/internal/drivers"
+	"github.com/geneowak/local-deploy/internal/setup"
+	"github.com/geneowak/local-deploy/internal/ui"
 )
 
 type SetupFlags struct {
@@ -48,9 +51,7 @@ func DefaultHandlers() CommandHandlers {
 		return fmt.Errorf("subcommand %q is scheduled for a subsequent implementation phase", name)
 	}
 	return CommandHandlers{
-		Setup: func(_ context.Context, _ drivers.AppDriver, _ *GlobalOptions, _ SetupFlags) error {
-			return notImplemented("setup")
-		},
+		Setup: runDefaultSetup,
 		Check: func(_ context.Context, _ drivers.AppDriver, _ *GlobalOptions, _ *config.Config, _ map[string]string, _ string) error {
 			return notImplemented("check")
 		},
@@ -354,4 +355,40 @@ func newCleanupCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandle
 	}
 	cmd.Flags().BoolVar(&force, "force", false, "Bypass interactive typed-domain confirmation (CI use only)")
 	return cmd
+}
+
+func runDefaultSetup(_ context.Context, drv drivers.AppDriver, global *GlobalOptions, flags SetupFlags) error {
+	projectDir, err := global.ResolveProjectDir()
+	if err != nil {
+		return fmt.Errorf("resolve working directory: %w", err)
+	}
+
+	out := global.Stdout()
+	in := global.Stdin()
+
+	res, err := setup.Run(setup.Options{
+		Driver:     drv,
+		ProjectDir: projectDir,
+		Force:      flags.Force,
+		WithNginx:  flags.WithNginx,
+		ConfirmOverwrite: func(conflicts []string) (bool, error) {
+			if global.NoTTY {
+				return false, errors.New("cannot prompt to overwrite existing files when --no-tty / CI mode is active")
+			}
+			fmt.Fprintf(out, "Existing file(s) will be overwritten:\n  - %s\n", strings.Join(conflicts, "\n  - "))
+			return ui.ConfirmYesNo(in, out, "Overwrite existing files?")
+		},
+	})
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintf(out, "Scaffolded %d %s deployment file(s):\n", len(res.WrittenFiles), drv.Name())
+	for _, f := range res.WrittenFiles {
+		fmt.Fprintf(out, "  + %s\n", f)
+	}
+	if res.GitignoreUpdated {
+		fmt.Fprintln(out, "Updated .gitignore with .env.deploy* protection rules.")
+	}
+	return nil
 }

@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -20,13 +21,32 @@ var (
 	BuildDate = "unknown"
 )
 
-// GlobalOptions holds root-level CLI flags shared across all <app-type> subcommands.
+// GlobalOptions holds root-level CLI flags and stdio streams shared across all <app-type> subcommands.
 type GlobalOptions struct {
 	Env        string
 	ConfigPath string
 	Verbose    bool
 	NoTTY      bool
 	ProjectDir string
+	In         io.Reader
+	Out        io.Writer
+	ErrOut     io.Writer
+}
+
+// Stdin returns the configured input reader or os.Stdin.
+func (g *GlobalOptions) Stdin() io.Reader {
+	if g.In != nil {
+		return g.In
+	}
+	return os.Stdin
+}
+
+// Stdout returns the configured output writer or os.Stdout.
+func (g *GlobalOptions) Stdout() io.Writer {
+	if g.Out != nil {
+		return g.Out
+	}
+	return os.Stdout
 }
 
 // ResolveProjectDir returns the configured project directory or os.Getwd().
@@ -69,13 +89,25 @@ func NewRootCommand(opts *GlobalOptions, handlers CommandHandlers) *cobra.Comman
 		Short:         "Agentless zero-downtime Docker Compose deployments over SSH",
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		PersistentPreRun: func(c *cobra.Command, _ []string) {
+			if opts.In == nil {
+				opts.In = c.InOrStdin()
+			}
+			if opts.Out == nil {
+				opts.Out = c.OutOrStdout()
+			}
+			if opts.ErrOut == nil {
+				opts.ErrOut = c.ErrOrStderr()
+			}
+		},
 	}
 
+	defaultNoTTY := opts.NoTTY || os.Getenv("CI") == "true"
 	pflags := rootCmd.PersistentFlags()
 	pflags.StringVarP(&opts.Env, "env", "e", "", "Environment name loading .env.deploy.<env> (defaults to .env.deploy)")
 	pflags.StringVarP(&opts.ConfigPath, "config", "c", "", "Explicit path to deploy env file (overrides --env)")
 	pflags.BoolVarP(&opts.Verbose, "verbose", "v", false, "Stream verbose underlying build and SSH command output")
-	pflags.BoolVar(&opts.NoTTY, "no-tty", os.Getenv("CI") == "true", "Disable interactive TUI animations")
+	pflags.BoolVar(&opts.NoTTY, "no-tty", defaultNoTTY, "Disable interactive TUI animations")
 
 	rootCmd.AddCommand(&cobra.Command{
 		Use:   "version",

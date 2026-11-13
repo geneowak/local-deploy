@@ -1,0 +1,19 @@
+services:
+  app:
+    build: .
+    # Uncomment below when pairing with PostgreSQL:
+    # depends_on:
+    #   - postgres
+
+  # Optional PostgreSQL backing service (internal Docker network only — never publish 0.0.0.0:5432):
+  # postgres:
+  #   image: postgres:16-alpine
+  #   environment:
+  #     POSTGRES_DB: ${DB_NAME:-app}
+  #     POSTGRES_USER: ${DB_USER:-app}
+  #     POSTGRES_PASSWORD: ${DB_PASSWORD}
+  #   volumes:
+  #     - postgres_data:/var/lib/postgresql/data
+
+# volumes:
+#   postgres_data:

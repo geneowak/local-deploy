@@ -1,0 +1,38 @@
+services:
+  app:
+    build: .
+    volumes:
+      - ./data/storage:/var/www/html/storage
+      # Uncomment below when using SQLite (`DB_CONNECTION=sqlite` & `DB_DATABASE=/var/www/html/database/database.sqlite`):
+      # - ./data/database.sqlite:/var/www/html/database/database.sqlite
+    depends_on:
+      - redis
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+
+  # Optional PostgreSQL backing service (internal Docker network only — never publish 0.0.0.0:5432):
+  # postgres:
+  #   image: postgres:16-alpine
+  #   environment:
+  #     POSTGRES_DB: ${DB_DATABASE:-laravel}
+  #     POSTGRES_USER: ${DB_USERNAME:-laravel}
+  #     POSTGRES_PASSWORD: ${DB_PASSWORD}
+  #   volumes:
+  #     - postgres_data:/var/lib/postgresql/data
+
+  # Optional Smart Hybrid Sidecar (`image: ${APP_IMAGE}` rolling-updates after Nginx cutover):
+  # queue:
+  #   image: ${APP_IMAGE}
+  #   command: ["php", "artisan", "queue:work", "--sleep=3", "--tries=3", "--max-time=3600"]
+  #   volumes:
+  #     - ./data/storage:/var/www/html/storage
+  #   depends_on:
+  #     - redis
+
+volumes:
+  redis_data:
+  # postgres_data:

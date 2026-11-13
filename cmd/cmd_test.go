@@ -270,3 +270,35 @@ func TestRemainingSubcommandsRouteFlagsAndConfig(t *testing.T) {
 		t.Fatalf("routed commands = %v, want %v", hit, want)
 	}
 }
+
+func TestDefaultSetupEndToEndCLI(t *testing.T) {
+	dir := t.TempDir()
+	var out bytes.Buffer
+
+	root := cmd.NewRootCommand(&cmd.GlobalOptions{ProjectDir: dir, NoTTY: false}, cmd.DefaultHandlers())
+	root.SetOut(&out)
+	root.SetArgs([]string{"laravel", "setup", "--with-nginx"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("laravel setup --with-nginx failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "Scaffolded") || !strings.Contains(out.String(), ".deploy/nginx/site_ssl.conf.tmpl") {
+		t.Fatalf("unexpected setup CLI output:\n%s", out.String())
+	}
+
+	// Re-running with --force + --no-tty must refuse interactive overwrite safely.
+	rootNoTTY := cmd.NewRootCommand(&cmd.GlobalOptions{ProjectDir: dir}, cmd.DefaultHandlers())
+	rootNoTTY.SetArgs([]string{"laravel", "setup", "--force", "--no-tty"})
+	if err := rootNoTTY.Execute(); err == nil || !strings.Contains(err.Error(), "--no-tty") {
+		t.Fatalf("expected --no-tty overwrite guard error, got: %v", err)
+	}
+
+	// Re-running with --force + interactive "y\n" succeeds.
+	out.Reset()
+	rootForce := cmd.NewRootCommand(&cmd.GlobalOptions{ProjectDir: dir, NoTTY: false}, cmd.DefaultHandlers())
+	rootForce.SetIn(strings.NewReader("y\n"))
+	rootForce.SetOut(&out)
+	rootForce.SetArgs([]string{"laravel", "setup", "--force"})
+	if err := rootForce.Execute(); err != nil {
+		t.Fatalf("laravel setup --force with confirmation failed: %v", err)
+	}
+}

@@ -1,0 +1,23 @@
+#!/usr/bin/env sh
+set -eu
+
+mkdir -p \
+    /var/www/html/storage/app/public \
+    /var/www/html/storage/framework/sessions \
+    /var/www/html/storage/framework/views \
+    /var/www/html/storage/framework/cache \
+    /var/www/html/storage/logs
+
+# Apply recommended SQLite concurrency pragmas when SQLite is configured.
+if [ "${DB_CONNECTION:-}" = "sqlite" ]; then
+    SQLITE_PATH="${DB_DATABASE:-/var/www/html/database/database.sqlite}"
+    mkdir -p "$(dirname "$SQLITE_PATH")"
+    touch "$SQLITE_PATH"
+    sqlite3 "$SQLITE_PATH" "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;" >/dev/null
+fi
+
+php artisan storage:link --force >/dev/null 2>&1 || true
+php artisan optimize
+php artisan migrate --force
+
+exec /usr/bin/supervisord -c /etc/supervisor/conf.d/supervisord.conf
