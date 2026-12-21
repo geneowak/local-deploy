@@ -25,9 +25,10 @@ and switches nginx to it once it is healthy.
 11. [Custom nginx templates](#custom-nginx-templates)
 12. [Several sites on one server](#several-sites-on-one-server)
 13. [Root access on the server](#root-access-on-the-server)
-14. [Rollback, destroy and cleanup](#rollback-destroy-and-cleanup)
-15. [Deploying from CI](#deploying-from-ci)
-16. [Contributing](#contributing)
+14. [Which release is live](#which-release-is-live)
+15. [Rollback, destroy and cleanup](#rollback-destroy-and-cleanup)
+16. [Deploying from CI](#deploying-from-ci)
+17. [Contributing](#contributing)
 
 ## Why
 
@@ -197,7 +198,7 @@ local-deploy <command> [-e <env>] [flags]
 | `init` | Prepare the server: Docker, nginx, Certbot, UFW (`--ufw=false` to skip), the privileged helper (`--no-helper` to skip), the site directory and its ports. Safe to re-run; re-running it is also how a site switches to another driver. |
 | `check` | Validate the project and check the server, changing nothing. |
 | `deploy` | Build, ship and switch traffic to a new release. Needs a prior `init`. `--setup-ssl` gets a certificate afterwards. |
-| `status` | Show the live release, slot health, containers and certificate. `--json` for scripts. |
+| `status` | Show the live release and where it came from, the last five deploys, rollbacks and destroys, slot health, containers and certificate. `--json` for scripts. |
 | `logs` | Show container logs: the live slot by default, `--service <name>`, or `--all`; `-f` to follow. |
 | `rollback` | Move traffic back to the previous release, if the driver allows it. |
 | `ssl` | Get or renew a Let's Encrypt certificate and serve the site over HTTPS. Certbot answers the challenge from a webroot, so it never edits nginx files, and reloads nginx after each automatic renewal. |
@@ -456,6 +457,7 @@ Each site gets its own directory and its own pair of loopback ports:
 ├── example_com/            127.0.0.1:8080 (blue), 8081 (green)
 │   ├── .deploy.lock
 │   ├── state.json
+│   ├── history.jsonl
 │   ├── docker-compose.yml
 │   ├── shared/.env
 │   └── data/
@@ -501,6 +503,19 @@ says so. `check` and `status` show the mode in use. To remove the helper:
 Neither mode is a sandbox: `DEPLOY_USER` is in the `docker` group, which is root-equivalent on the
 host. The helper keeps a root password out of your env files and CI secrets, and limits mistakes to
 one site's files.
+
+## Which release is live
+
+Every deploy records where it came from, so you can tell which commit and which pipeline shipped what:
+
+- **Image tags** are `<site>-app:<yyyymmdd-hhmmss>-<commit>`, with the first 7 characters of the git
+  commit. A work tree with uncommitted changes gets `-dirty` instead, and a project outside git gets
+  no suffix.
+- **`state.json`** has a `release` (and `previous_release`) record: `commit`, `ref`, `dirty`,
+  `ci_provider`, `ci_run_url`, `actor` and `deployed_at`. In GitHub Actions and GitLab CI they come
+  from the pipeline's variables (`GITHUB_SHA`, `CI_JOB_URL`, …); locally from git and your login.
+- **`history.jsonl`** in the site directory gets one line per deploy, rollback and destroy. `status`
+  shows the last five; the file itself is never trimmed.
 
 ## Rollback, destroy and cleanup
 

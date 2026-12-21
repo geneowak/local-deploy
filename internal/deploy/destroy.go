@@ -67,9 +67,11 @@ func Destroy(ctx context.Context, d Deps, s Site, opts DestroyOptions) error {
 
 	st.Status = StatusDestroyed
 	st.ActiveSlot, st.ActiveImage, st.PreviousSlot, st.PreviousImage, st.Sidecars = "", "", "", "", nil
+	st.Release, st.PreviousRelease = nil, nil
 	if err := SaveState(ctx, h, siteDir, st); err != nil {
 		return err
 	}
+	appendHistory(ctx, d, siteDir, HistoryEntry{Time: d.Now().UTC(), Action: "destroy", Origin: runBy(d.Origin)})
 	con.Successf("%s is offline. Volumes, data/, shared/.env and certificates were kept.", cfg.Domain)
 	return nil
 }

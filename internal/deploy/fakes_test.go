@@ -80,6 +80,14 @@ func (f *fakeHost) Run(_ context.Context, cmd string) (string, error) {
 		for _, name := range []string{"/shared/.env.next", "/docker-compose.yml.next", "/docker-compose.release.yml"} {
 			delete(f.files, dir+name)
 		}
+	case strings.HasPrefix(cmd, `printf '%s\n' `) && strings.Contains(cmd, " >> "): // append a line
+		i := strings.LastIndex(cmd, " >> ")
+		f.files[unquote(cmd[i+len(" >> "):])] += unquote(strings.TrimPrefix(cmd[:i], `printf '%s\n' `)) + "\n"
+	case strings.HasPrefix(cmd, "tail -n "):
+		var n int
+		fmt.Sscan(strings.TrimPrefix(cmd, "tail -n "), &n)
+		lines := strings.SplitAfter(strings.TrimSuffix(f.files[firstQuoted(cmd)], "\n"), "\n")
+		return strings.Join(lines[max(0, len(lines)-n):], ""), nil
 	case strings.HasPrefix(cmd, "rm -f '"):
 		for _, name := range strings.Split(strings.TrimPrefix(cmd, "rm -f "), " ") {
 			delete(f.files, strings.Trim(name, "'"))
@@ -105,6 +113,11 @@ func (f *fakeHost) Run(_ context.Context, cmd string) (string, error) {
 		return "FATAL: simulated boot failure\n", nil
 	}
 	return "", nil
+}
+
+// unquote reverses the shell quoting of one word, as quote does it.
+func unquote(word string) string {
+	return strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(word, "'"), "'"), `'\''`, "'")
 }
 
 // firstQuoted returns the first single-quoted word of cmd.

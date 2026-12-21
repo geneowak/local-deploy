@@ -45,6 +45,9 @@ func TestDestroyDeployCleanup(t *testing.T) {
 	if st.Status != deploy.StatusDestroyed || !st.SSLEnabled || e.proxy.siteExists || !e.proxy.certExists {
 		t.Fatalf("after destroy: state %+v, site %v, cert %v", st, e.proxy.siteExists, e.proxy.certExists)
 	}
+	if history := e.host.file(s.Config.AppDeployDir() + "/history.jsonl"); !strings.Contains(history, `"action":"destroy"`) {
+		t.Fatalf("destroy is not in the history: %q", history)
+	}
 	for cmd := range strings.Lines(e.host.allCmds()) {
 		if strings.Contains(cmd, " down") && (strings.Contains(cmd, " -v") || strings.Contains(cmd, "--volumes")) {
 			t.Fatalf("destroy removed volumes: %s", cmd)

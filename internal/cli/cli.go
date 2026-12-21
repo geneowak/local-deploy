@@ -158,6 +158,7 @@ func (inv *invocation) remote(ctx context.Context, s deploy.Site, fn func(deploy
 		Console: inv.con,
 		Prompt:  inv.prompt,
 		Now:     inv.Now,
+		Origin:  inv.origin(ctx, s.Project),
 
 		LockTimeout: inv.lockTimeout,
 	})

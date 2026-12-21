@@ -89,7 +89,8 @@ command to retry each failed step. The tests in `internal/deploy` check this wit
 ```text
 /opt/deployments/<site>/        DEPLOY_PATH/<domain with dots replaced by underscores>
 ├── .deploy.lock                held while a command runs
-├── state.json                  slots, ports, live and previous image
+├── state.json                  slots, ports, live and previous image, and how each was deployed
+├── history.jsonl               one line per deploy, rollback and destroy (append-only)
 ├── docker-compose.yml          generated from docker-compose.deploy.yml
 ├── docker-compose.yml.next     a release in progress: the next docker-compose.yml
 ├── docker-compose.release.yml  a release in progress: runs its containers with .env.next

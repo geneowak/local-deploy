@@ -128,9 +128,11 @@ func Rollback(ctx context.Context, d Deps, s Site, decision RollbackDecision) er
 	outSlot, outImage := st.ActiveSlot, st.ActiveImage
 	st.ActiveSlot, st.ActiveImage = slot, image
 	st.PreviousSlot, st.PreviousImage = outSlot, outImage
+	st.Release, st.PreviousRelease = st.PreviousRelease, st.Release
 	if err := SaveState(ctx, h, siteDir, st); err != nil {
 		return err
 	}
+	appendHistory(ctx, d, siteDir, HistoryEntry{Time: d.Now().UTC(), Action: "rollback", Image: image, Slot: slot, Origin: runBy(d.Origin)})
 	if outSlot != "" && outSlot != slot {
 		_, _ = h.Run(ctx, siteCompose(siteDir, outImage, string(outSlot)).String("stop", outSlot.Service())+" >/dev/null 2>&1")
 	}

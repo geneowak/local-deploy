@@ -72,6 +72,8 @@ type State struct {
 	PreviousSlot    Slot       `json:"previous_slot"`
 	PreviousImage   string     `json:"previous_image"`
 	Sidecars        []string   `json:"sidecars,omitempty"` // services running the app image (M-14)
+	Release         *Release   `json:"release,omitempty"`  // how the active release was deployed (CI-08)
+	PreviousRelease *Release   `json:"previous_release,omitempty"`
 	SSLEnabled      bool       `json:"ssl_enabled"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 }

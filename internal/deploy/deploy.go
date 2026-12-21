@@ -122,7 +122,7 @@ func (r *release) build(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	r.image = fmt.Sprintf("%s-app:%s", cfg.SanitizedDomain, r.d.Now().UTC().Format("20060102-150405"))
+	r.image = cfg.SanitizedDomain + "-app:" + imageTag(r.d.Now(), r.d.Origin)
 	con.Stepf("Building %s for %s", r.image, platform)
 	var out io.Writer
 	if r.opts.Verbose {
@@ -344,6 +344,7 @@ func (r *release) commit(ctx context.Context) error {
 	next.DomainAliases, next.RedirectAliases = cfg.DomainAliases, cfg.RedirectAliases
 	next.PreviousSlot, next.PreviousImage = st.ActiveSlot, st.ActiveImage
 	next.ActiveSlot, next.ActiveImage = r.slot, r.image
+	next.PreviousRelease, next.Release = st.Release, &Release{Origin: r.d.Origin, DeployedAt: r.d.Now().UTC()}
 	next.Sidecars = r.compose.SidecarServices
 	if err := SaveState(ctx, r.d.Host, r.s.dir(), &next); err != nil {
 		return err
@@ -403,6 +404,7 @@ func (r *release) followUp(ctx context.Context) error {
 		failed = append(failed, fmt.Sprintf("%s: ssh -p %d %s@%s %s", what, cfg.Port, cfg.User, cfg.Host, quote(cmd)))
 	}
 
+	appendHistory(ctx, r.d, siteDir, HistoryEntry{Time: st.Release.DeployedAt, Action: "deploy", Image: r.image, Slot: r.slot, Origin: r.d.Origin})
 	promote := promoteCmd(siteDir)
 	_, promoteErr := h.Run(ctx, promote)
 	if promoteErr != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,7 +38,11 @@ type StatusReport struct {
 	Green       SlotHealth        `json:"green"`
 	Services    []ContainerStatus `json:"services"`
 	Images      []string          `json:"images"`
+	History     []HistoryEntry    `json:"history"` // the last statusHistory entries, oldest first
 }
+
+// statusHistory is how many history entries status shows.
+const statusHistory = 5
 
 // Status reports the site's state, containers, slot health, nginx and certificate status,
 // and the image tags kept on the host. It changes nothing.
@@ -73,6 +78,7 @@ func Status(ctx context.Context, d Deps, s Site) (*StatusReport, error) {
 	}
 	r.Services = containers(ctx, h, s.dir())
 	r.Images = appImages(ctx, h, cfg)
+	r.History = recentHistory(ctx, h, s.dir(), statusHistory)
 	for _, slot := range []*SlotHealth{&r.Blue, &r.Green} {
 		slot.Port = st.Port(slot.Slot)
 		for _, c := range r.Services {
@@ -125,13 +131,48 @@ func (r *StatusReport) Text() string {
 	fmt.Fprintf(&b, "Status:      %s\n", st.Status)
 	fmt.Fprintf(&b, "App:         %s\n", st.AppType)
 	fmt.Fprintf(&b, "Active:      %s (%s)\n", dash(string(st.ActiveSlot)), dash(st.ActiveImage))
+	if rel := st.Release; rel != nil {
+		fmt.Fprintf(&b, "Deployed:    %s\n", describe(rel.DeployedAt, rel.Origin))
+	}
 	fmt.Fprintf(&b, "Previous:    %s (%s)\n", dash(string(st.PreviousSlot)), dash(st.PreviousImage))
 	fmt.Fprintf(&b, "Ports:       blue=%d (healthy=%v), green=%d (healthy=%v)\n", r.Blue.Port, r.Blue.Healthy, r.Green.Port, r.Green.Healthy)
 	fmt.Fprintf(&b, "nginx:       running=%v, site=%v\n", r.Proxy.ServiceActive, r.Proxy.SiteConfigured)
 	fmt.Fprintf(&b, "HTTPS:       %s\n", tls)
 	fmt.Fprintf(&b, "Privileges:  %s\n", r.Privilege)
 	fmt.Fprintf(&b, "Images kept: %d", len(r.Images))
+	if len(r.History) > 0 {
+		b.WriteString("\nHistory:")
+		for _, e := range slices.Backward(r.History) {
+			fmt.Fprintf(&b, "\n  %-8s %s  %s", e.Action, dash(e.Image), describe(e.Time, e.Origin))
+		}
+	}
 	return b.String()
+}
+
+// describe summarizes when and where from something was deployed, for example
+// "2026-12-22 10:04 UTC by alice, main@1a2b3c4d5e6f via github (https://…)".
+func describe(t time.Time, o Origin) string {
+	s := t.UTC().Format("2006-01-02 15:04 UTC")
+	if o.Actor != "" {
+		s += " by " + o.Actor
+	}
+	if o.Commit != "" {
+		commit := o.Commit[:min(12, len(o.Commit))]
+		if o.Ref != "" {
+			commit = o.Ref + "@" + commit
+		}
+		if o.Dirty {
+			commit += " (uncommitted changes)"
+		}
+		s += ", " + commit
+	}
+	if o.CIProvider != "" {
+		s += " via " + o.CIProvider
+		if o.CIRunURL != "" {
+			s += " (" + o.CIRunURL + ")"
+		}
+	}
+	return s
 }
 
 func dash(s string) string {

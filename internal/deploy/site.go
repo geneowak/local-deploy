@@ -67,7 +67,8 @@ type Docker interface {
 	docker.Exporter
 }
 
-// Deps are the external systems a command talks to. Every field is required.
+// Deps are the external systems a command talks to, and the context it runs in. Every
+// field is required, except Origin and LockTimeout.
 type Deps struct {
 	Host    Host
 	Proxy   proxy.Proxy
@@ -75,6 +76,10 @@ type Deps struct {
 	Console *ui.Console // progress output (stderr)
 	Prompt  *ui.Prompter
 	Now     func() time.Time
+
+	// Origin is where the command runs from; deploys record it in state.json and the
+	// site's history.
+	Origin Origin
 
 	// LockTimeout is how long to wait for another operation on the site to finish
 	// (0: fail at once).
