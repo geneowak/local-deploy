@@ -102,7 +102,7 @@ has the details.
 
 **The server:**
 
-- Ubuntu 22.04 or 24.04 LTS, `x86_64` or `arm64`. Debian 12 should work but is not tested yet.
+- Ubuntu 22.04 or 24.04 LTS, or Debian 12, `x86_64` or `arm64`. The end-to-end tests run on all three.
 - A user with `sudo` (`DEPLOY_USER`), for `init`. Passwordless sudo, or `local-deploy` asks for the
   password once and sends it over stdin. Deploys afterwards need no password: see
   [Root access on the server](#root-access-on-the-server).
