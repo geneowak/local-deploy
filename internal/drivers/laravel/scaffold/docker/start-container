@@ -1,19 +1,29 @@
 #!/usr/bin/env sh
+# Container entrypoint. With a command (sidecars such as `php artisan queue:work`), it
+# prepares storage and runs that command. Without one, it starts the web server
+# (nginx + PHP-FPM under supervisord) after caching config and running migrations.
 set -eu
 
+# storage/ is bind-mounted from the server's data/storage, which starts out empty.
 mkdir -p \
     /var/www/html/storage/app/public \
+    /var/www/html/storage/database \
     /var/www/html/storage/framework/sessions \
     /var/www/html/storage/framework/views \
     /var/www/html/storage/framework/cache \
     /var/www/html/storage/logs
 
-# Apply recommended SQLite concurrency pragmas when SQLite is configured.
+# SQLite lives in storage/ so it survives releases; WAL lets the web and queue containers
+# share it.
 if [ "${DB_CONNECTION:-}" = "sqlite" ]; then
-    SQLITE_PATH="${DB_DATABASE:-/var/www/html/database/database.sqlite}"
+    SQLITE_PATH="${DB_DATABASE:-/var/www/html/storage/database/database.sqlite}"
     mkdir -p "$(dirname "$SQLITE_PATH")"
     touch "$SQLITE_PATH"
     sqlite3 "$SQLITE_PATH" "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;" >/dev/null
+fi
+
+if [ "$#" -gt 0 ]; then
+    exec "$@"
 fi
 
 php artisan storage:link --force >/dev/null 2>&1 || true

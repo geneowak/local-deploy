@@ -36,7 +36,7 @@ type TransformResult struct {
 //   - `app-blue` (profile "blue", 127.0.0.1:<BluePort>:<ContainerPort>, image: ${APP_IMAGE}, ./shared/.env)
 //   - `app-green` (profile "green", 127.0.0.1:<GreenPort>:<ContainerPort>, image: ${APP_IMAGE}, ./shared/.env)
 //   - Backing services kept in the default profile with `restart: unless-stopped`
-//   - Smart Hybrid Sidecars (`image: ${APP_IMAGE}`) placed in profile "sidecars" with `./shared/.env`
+//   - Sidecars (`image: ${APP_IMAGE}`) placed in profile "sidecars" with `./shared/.env`
 //     and any `depends_on: app` removed since `app` runs in isolated blue/green profiles.
 func Transform(ctx context.Context, userComposeYAML []byte, opts TransformOptions) (TransformResult, error) {
 	if opts.BluePort < 1024 || opts.GreenPort < 1024 || opts.BluePort == opts.GreenPort {

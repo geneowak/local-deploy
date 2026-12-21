@@ -45,8 +45,9 @@ func ValidateFile(ctx context.Context, composePath string, opts ValidationOption
 // ValidateBytes parses and validates deployment Compose YAML bytes:
 //   - Requires a service named `app` (and forbids pre-existing `app-blue` / `app-green`).
 //   - Rejects `build:` on non-`app` services (workers reuse `image: ${APP_IMAGE}`).
-//   - Rejects non-127.0.0.1 host port bindings on non-`app` services unless AllowPublicPorts is true.
-//   - Classifies non-`app` services into BackingServices vs. Smart Hybrid SidecarServices.
+//   - Rejects container_name on non-`app` services.
+//   - Rejects non-loopback (127.0.0.1 or ::1) host port bindings on non-`app` services unless AllowPublicPorts is true.
+//   - Classifies non-`app` services into BackingServices vs. SidecarServices (services using image: ${APP_IMAGE}).
 //   - Extracts host bind-mount paths and rejects `..` directory traversal on relative paths.
 func ValidateBytes(ctx context.Context, data []byte, opts ValidationOptions) (Inspection, error) {
 	var rawDoc map[string]any
@@ -146,6 +147,11 @@ func ValidateBytes(ctx context.Context, data []byte, opts ValidationOptions) (In
 		svc := proj.Services[name]
 
 		if name != "app" {
+			// Container names are global on the host: a fixed name collides with other sites
+			// and with the next release of this one (L-10).
+			if svc.ContainerName != "" {
+				return Inspection{}, fmt.Errorf("service %q sets container_name %q: remove it; compose names containers per site", name, svc.ContainerName)
+			}
 			if rawSidecars[name] || svc.Image == appImageSentinel {
 				sidecars = append(sidecars, name)
 			} else {
@@ -185,8 +191,8 @@ func ValidateBytes(ctx context.Context, data []byte, opts ValidationOptions) (In
 
 func checkServicePortsSafe(serviceName string, ports []types.ServicePortConfig) error {
 	for _, p := range ports {
-		hostIP := strings.TrimSpace(p.HostIP)
-		if hostIP == "127.0.0.1" {
+		hostIP := strings.Trim(strings.TrimSpace(p.HostIP), "[]")
+		if hostIP == "127.0.0.1" || hostIP == "::1" { // loopback only (L-09)
 			continue
 		}
 		shownIP := hostIP

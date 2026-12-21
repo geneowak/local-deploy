@@ -6,12 +6,15 @@
 // Run checks the driver's data (name, defaults, rollback policy, paths), renders its nginx
 // templates in every supported variant, and validates its scaffold: the Dockerfile runs as
 // a non-root user and declares an ARG for every build-time key in the example env file, the
-// compose file passes local-deploy's validator, and the example env file loads cleanly.
+// .dockerignore keeps env files out of the build context, the compose file passes
+// local-deploy's validator, and the example env file loads cleanly.
 package drivertest
 
 import (
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -19,12 +22,13 @@ import (
 
 	"github.com/geneowak/local-deploy/internal/compose"
 	"github.com/geneowak/local-deploy/internal/config"
+	"github.com/geneowak/local-deploy/internal/docker"
 	"github.com/geneowak/local-deploy/internal/driver"
 	"github.com/geneowak/local-deploy/internal/proxy"
 )
 
 // ScaffoldFiles are the files every driver's Scaffold must contain.
-var ScaffoldFiles = []string{"Dockerfile", "docker-compose.deploy.yml", ".env.deploy.example"}
+var ScaffoldFiles = []string{"Dockerfile", ".dockerignore", "docker-compose.deploy.yml", ".env.deploy.example"}
 
 var (
 	nameRegex     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -167,6 +171,8 @@ func checkScaffold(t testing.TB, d *driver.Driver) {
 		t.Errorf("Dockerfile: %v", err)
 	}
 
+	checkDockerignore(t, d.Scaffold)
+
 	values, err := config.ParseEnvBytes(files[".env.deploy.example"])
 	if err != nil {
 		t.Fatalf(".env.deploy.example: %v", err)
@@ -196,6 +202,26 @@ func checkScaffold(t testing.TB, d *driver.Driver) {
 		ProjectName: "drivertest", WorkingDir: t.TempDir(), AppEnv: appEnv,
 	}); err != nil {
 		t.Errorf("docker-compose.deploy.yml: %v", err)
+	}
+}
+
+// checkDockerignore scaffolds a project with env files and checks that docker build would
+// not send them, which deploy refuses (C-01).
+func checkDockerignore(t testing.TB, scaffold fs.FS) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, scaffold); err != nil {
+		t.Fatalf("copy scaffold: %v", err)
+	}
+	for _, name := range []string{".env.deploy.production", ".env.deploy.staging", ".env", ".env.local"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("SECRET=1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sent, err := docker.SentToBuild(dir, "Dockerfile", []string{".env.deploy.example", ".env.deploy.production", ".env.deploy.staging", ".env", ".env.local"})
+	if err != nil {
+		t.Errorf(".dockerignore: %v", err)
+	} else if len(sent) > 0 {
+		t.Errorf(".dockerignore must exclude env files; docker build would send %v", sent)
 	}
 }
 

@@ -43,6 +43,7 @@ var goodTemplates = fstest.MapFS{
 func goodScaffold() fstest.MapFS {
 	return fstest.MapFS{
 		"Dockerfile":                {Data: []byte("FROM alpine AS build\nUSER 0\nFROM alpine\nARG VITE_TITLE\nUSER 1000:1000\n")},
+		".dockerignore":             {Data: []byte(".env\n.env.*\n")},
 		"docker-compose.deploy.yml": {Data: []byte("services:\n  app:\n    build: .\n")},
 		".env.deploy.example":       {Data: []byte("DEPLOY_APP=test\nDEPLOY_HOST=203.0.113.10\nDEPLOY_USER=deploy\nDEPLOY_DOMAIN=example.com\nVITE_TITLE=Hi\n")},
 	}
@@ -92,6 +93,7 @@ func TestChecks_ReportBrokenDrivers(t *testing.T) {
 		{"user mismatch", func(d *driver.Driver) { setFile(d, "Dockerfile", "FROM alpine\nARG VITE_TITLE\nUSER app\n") }, checkScaffold, "ContainerUID"},
 		{"gid mismatch", func(d *driver.Driver) { setFile(d, "Dockerfile", "FROM alpine\nARG VITE_TITLE\nUSER 1000:5\n") }, checkScaffold, "ContainerGID"},
 		{"missing ARG", func(d *driver.Driver) { setFile(d, "Dockerfile", "FROM alpine\nUSER 1000\n") }, checkScaffold, "VITE_TITLE"},
+		{"env files in build context", func(d *driver.Driver) { setFile(d, ".dockerignore", "node_modules\n.env.deploy.example\n") }, checkScaffold, ".env.deploy.production"},
 		{"wrong DEPLOY_APP", func(d *driver.Driver) { d.Name = "other" }, checkScaffold, "DEPLOY_APP"},
 		{"credential in example", func(d *driver.Driver) { appendFile(d, ".env.deploy.example", "DEPLOY_SUDO_PASSWORD=x\n") }, checkScaffold, "credential"},
 		{"invalid example", func(d *driver.Driver) { appendFile(d, ".env.deploy.example", "DEPLOY_TYPO=1\n") }, checkScaffold, "DEPLOY_TYPO"},

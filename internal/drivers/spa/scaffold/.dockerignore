@@ -1,0 +1,15 @@
+# Files docker build must not send to the builder. `COPY . .` would bake them into the
+# image, where anyone who can pull it can read them.
+#
+# Env files hold server credentials and secrets: local-deploy refuses to build unless
+# they are excluded here.
+.env
+.env.*
+.env.deploy*
+.git
+.deploy
+
+# Dependencies and build output, recreated inside the image
+node_modules
+dist
+build

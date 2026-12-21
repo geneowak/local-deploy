@@ -102,7 +102,7 @@ services:
 	}
 }
 
-func TestTransform_BackingServicesAndSmartHybridSidecars(t *testing.T) {
+func TestTransform_BackingServicesAndSidecars(t *testing.T) {
 	input := []byte(`
 services:
   app:
@@ -266,6 +266,47 @@ services:
         host_ip: 0.0.0.0
 `,
 			wantErrSub: "unsafe public port binding on service \"redis\"",
+		},
+		{
+			name: "allows IPv6 loopback ports (L-09)",
+			yaml: `
+services:
+  app:
+    build: .
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "[::1]:6379:6379"
+      - target: 6380
+        published: "6380"
+        host_ip: "::1"
+      - "127.0.0.1:6381:6381"
+`,
+		},
+		{
+			name: "blocks IPv6 any-address port",
+			yaml: `
+services:
+  app:
+    build: .
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "[::]:6379:6379"
+`,
+			wantErrSub: "unsafe public port binding on service \"redis\"",
+		},
+		{
+			name: "rejects container_name on a backing service (L-10)",
+			yaml: `
+services:
+  app:
+    build: .
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+`,
+			wantErrSub: `service "redis" sets container_name "redis"`,
 		},
 		{
 			name: "allows public port when AllowPublicPorts is true",

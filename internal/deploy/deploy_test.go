@@ -12,6 +12,7 @@ import (
 
 	"github.com/geneowak/local-deploy/internal/config"
 	"github.com/geneowak/local-deploy/internal/deploy"
+	"github.com/geneowak/local-deploy/internal/docker"
 	"github.com/geneowak/local-deploy/internal/ui"
 )
 
@@ -190,5 +191,27 @@ func TestDeploy_PlatformMismatch(t *testing.T) {
 	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
 	if err == nil || !strings.Contains(ui.Hint(err), "DEPLOY_PLATFORM=auto") {
 		t.Fatalf("Deploy = %v, want a platform mismatch with a hint", err)
+	}
+}
+
+func TestDeploy_RefusesEnvFilesInBuildContext(t *testing.T) {
+	s := scaffoldSite(t, "spa")
+	if err := os.WriteFile(filepath.Join(s.Project, ".env.deploy.production"), []byte("DEPLOY_SUDO_PASSWORD=x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Project, ".dockerignore"), []byte("node_modules\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := newEnv()
+	for _, run := range []func() error{
+		func() error { return deploy.Check(t.Context(), e.deps(""), s, deploy.CheckOptions{}) },
+		func() error { return deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}) },
+	} {
+		if err := run(); !errors.Is(err, docker.ErrSecretsInContext) || !strings.Contains(ui.Hint(err), ".dockerignore") {
+			t.Fatalf("error = %v (hint %q), want ErrSecretsInContext", err, ui.Hint(err))
+		}
+	}
+	if len(e.docker.builds) != 0 || len(e.host.cmds) != 0 {
+		t.Fatal("the guard ran after building or touching the host")
 	}
 }

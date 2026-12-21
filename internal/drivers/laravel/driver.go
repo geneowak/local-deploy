@@ -41,6 +41,7 @@ var Driver = driver.Driver{
 		{Rel: "data/storage", Kind: driver.Dir, Mode: 0o775},
 		{Rel: "data/storage/app", Kind: driver.Dir, Mode: 0o775},
 		{Rel: "data/storage/app/public", Kind: driver.Dir, Mode: 0o775},
+		{Rel: "data/storage/database", Kind: driver.Dir, Mode: 0o775},
 		{Rel: "data/storage/framework", Kind: driver.Dir, Mode: 0o775},
 		{Rel: "data/storage/framework/cache", Kind: driver.Dir, Mode: 0o775},
 		{Rel: "data/storage/framework/sessions", Kind: driver.Dir, Mode: 0o775},

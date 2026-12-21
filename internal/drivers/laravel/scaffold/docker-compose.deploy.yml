@@ -3,8 +3,7 @@ services:
     build: .
     volumes:
       - ./data/storage:/var/www/html/storage
-      # Uncomment below when using SQLite (`DB_CONNECTION=sqlite` & `DB_DATABASE=/var/www/html/database/database.sqlite`):
-      # - ./data/database.sqlite:/var/www/html/database/database.sqlite
+      # Keeps uploads, logs and the SQLite database (storage/database/) across releases.
     depends_on:
       - redis
 
@@ -24,7 +23,8 @@ services:
   #   volumes:
   #     - postgres_data:/var/lib/postgresql/data
 
-  # Optional Smart Hybrid Sidecar (`image: ${APP_IMAGE}` rolling-updates after Nginx cutover):
+  # Optional sidecar: `image: ${APP_IMAGE}` runs the release being deployed; it is updated after traffic moves.
+  # The command replaces the web server (start-container runs it instead).
   # queue:
   #   image: ${APP_IMAGE}
   #   command: ["php", "artisan", "queue:work", "--sleep=3", "--tries=3", "--max-time=3600"]

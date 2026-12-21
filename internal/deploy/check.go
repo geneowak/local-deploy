@@ -10,6 +10,7 @@ import (
 
 	"github.com/geneowak/local-deploy/internal/compose"
 	"github.com/geneowak/local-deploy/internal/config"
+	"github.com/geneowak/local-deploy/internal/docker"
 	"github.com/geneowak/local-deploy/internal/proxy"
 	"github.com/geneowak/local-deploy/internal/ui"
 )
@@ -35,6 +36,9 @@ func validateProject(ctx context.Context, con *ui.Console, s Site, allowPublicPo
 	dockerfile, err := os.ReadFile(filepath.Join(s.Project, filepath.FromSlash(cfg.Dockerfile)))
 	if err != nil {
 		return p, fmt.Errorf("read Dockerfile: %w", err)
+	}
+	if err := docker.CheckContext(s.Project, cfg.Dockerfile, ".env.deploy*"); err != nil {
+		return p, ui.WithHint(err, "add .env.deploy* to .dockerignore; they hold server credentials and secrets")
 	}
 	args, warnings, err := s.Driver.BuildArgs(ctx, s.Project, s.AppEnv, cfg.BuildArgs, string(dockerfile))
 	if err != nil {
