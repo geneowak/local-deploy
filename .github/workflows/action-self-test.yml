@@ -1,5 +1,7 @@
 # Tests the GitHub Action (action.yml) and the release image (Dockerfile.release) with the
-# local-deploy built from this commit. The runner is the deployment host, as in the e2e job.
+# local-deploy built from this commit. The deployment host is the e2e host container
+# (e2e/testdata/host) on the runner: some runners keep port 443 busy, and the container has
+# ports of its own.
 name: Action self-test
 
 on:
@@ -26,17 +28,20 @@ jobs:
           go-version-file: go.mod
       - run: go build -o "$RUNNER_TEMP/local-deploy" .
 
-      - name: Prepare the runner as a deployment host
+      - name: Start the deployment host
         run: |
-          sudo apt-get install -y -qq openssh-server
-          sudo systemctl start ssh
-          sudo useradd -m -s /bin/bash deploy
-          echo 'deploy:self-test-password' | sudo chpasswd
-          sudo usermod -aG sudo deploy
+          docker build -q -t e2e-host e2e/testdata/host
+          docker run -d --name host --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+            -v /var/lib/docker -v /var/lib/containerd --tmpfs /run --tmpfs /run/lock -p 127.0.0.1:2222:22 e2e-host
           ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/id_ed25519"
-          sudo install -d -m 0700 -o deploy -g deploy /home/deploy/.ssh
-          sudo install -m 0600 -o deploy -g deploy "$RUNNER_TEMP/id_ed25519.pub" /home/deploy/.ssh/authorized_keys
-          echo "127.0.0.1 $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" > "$RUNNER_TEMP/known_hosts"
+          docker exec -i host sh -c 'cat > /home/deploy/.ssh/authorized_keys && chown deploy:deploy /home/deploy/.ssh/authorized_keys && chmod 600 /home/deploy/.ssh/authorized_keys' \
+            < "$RUNNER_TEMP/id_ed25519.pub"
+          for _ in $(seq 45); do
+            key=$(docker exec host sh -c 'systemctl is-system-running --wait >/dev/null 2>&1; cat /etc/ssh/ssh_host_ed25519_key.pub' || true)
+            [ -n "$key" ] && break
+            sleep 2
+          done
+          echo "[127.0.0.1]:2222 $(echo "$key" | cut -d' ' -f1,2)" > "$RUNNER_TEMP/known_hosts"
 
       # A small site, set up and deployed once as from a laptop: with the full-access key
       # and the sudo password, which init needs.
@@ -55,6 +60,7 @@ jobs:
           cat > .env.deploy.production <<EOF
           DEPLOY_APP=spa
           DEPLOY_HOST=127.0.0.1
+          DEPLOY_PORT=2222
           DEPLOY_USER=deploy
           DEPLOY_DOMAIN=app.self-test.test
           DEPLOY_UFW=false
@@ -66,7 +72,7 @@ jobs:
           EOF
           chmod 600 .env.deploy.production
           ld="$RUNNER_TEMP/local-deploy"
-          DEPLOY_SUDO_PASSWORD=self-test-password "$ld" init --force --allow-ci
+          DEPLOY_SUDO_PASSWORD=e2e-sudo-password "$ld" init --force --allow-ci
           "$ld" deploy --force
 
       - name: ci setup
@@ -106,15 +112,15 @@ jobs:
           printf '%s\n' "$DEPLOY_CONFIG" > "$RUNNER_TEMP/ci.env" && chmod 600 "$RUNNER_TEMP/ci.env"
           "$RUNNER_TEMP/local-deploy" status --config "$RUNNER_TEMP/ci.env" -o json > "$RUNNER_TEMP/status.json"
           jq -e '.status.state.active_slot == "green" and .status.privilege == "helper"' "$RUNNER_TEMP/status.json"
-          curl -fsS -H 'Host: app.self-test.test' http://127.0.0.1/ | grep -x v1
+          docker exec host curl -fsS -H 'Host: app.self-test.test' http://127.0.0.1/ | grep -x v1
           # Nothing the Action wrote stays behind: the config file is gone.
           if ls "$RUNNER_TEMP"/local-deploy-config.* 2>/dev/null; then exit 1; fi
 
       - name: Host diagnostics
         if: failure()
         run: |
-          sudo ss -ltnp
-          sudo journalctl -u nginx -n 50 --no-pager || true
+          docker exec host ss -ltnp || true
+          docker exec host journalctl -u nginx -n 50 --no-pager || true
 
   image:
     name: Release image

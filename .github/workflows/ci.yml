@@ -4,6 +4,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      e2e-host:
+        description: "End-to-end host: the runner, a container on it, or auto (the runner unless its ports 80 or 443 are taken)"
+        type: choice
+        options: [auto, runner, container]
+        default: auto
 
 permissions:
   contents: read
@@ -69,15 +76,25 @@ jobs:
           sudo install -d -m 0700 -o deploy -g deploy /home/deploy/.ssh
           sudo install -m 0600 -o deploy -g deploy "$RUNNER_TEMP/id_ed25519.pub" /home/deploy/.ssh/authorized_keys
           echo "127.0.0.1 $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" > "$RUNNER_TEMP/known_hosts"
-      - run: go test -tags=e2e -count=1 -timeout 40m -v ./e2e
+      # Some runners have a service on 127.0.0.2:443, so nginx cannot listen on port 443.
+      # The test host is then a container on the runner, with its own ports.
+      - name: End-to-end test
         env:
-          E2E_HOST: 127.0.0.1
-          E2E_KEY_FILE: ${{ runner.temp }}/id_ed25519
-          E2E_KNOWN_HOSTS_FILE: ${{ runner.temp }}/known_hosts
-          E2E_SUDO_PASSWORD: e2e-ci-password
+          MODE: ${{ inputs.e2e-host || 'auto' }}
+          OS: ${{ matrix.os }}
+        run: |
+          busy=$(sudo ss -Hltnp '( sport = :80 or sport = :443 )')
+          if [ "$MODE" = container ] || { [ "$MODE" = auto ] && [ -n "$busy" ]; }; then
+            [ -z "$busy" ] || echo "::notice::Ports 80/443 are taken on this runner, so the host is a container: $busy"
+            E2E_BASE="ubuntu:${OS#ubuntu-}" go test -tags=e2e -count=1 -timeout 40m -v ./e2e
+          else
+            E2E_HOST=127.0.0.1 E2E_KEY_FILE="$RUNNER_TEMP/id_ed25519" E2E_KNOWN_HOSTS_FILE="$RUNNER_TEMP/known_hosts" \
+              E2E_SUDO_PASSWORD=e2e-ci-password go test -tags=e2e -count=1 -timeout 40m -v ./e2e
+          fi
       - name: Host diagnostics
         if: failure()
         run: |
           sudo ss -ltnp
           sudo journalctl -u nginx -n 50 --no-pager || true
           sudo systemctl --no-pager status nginx || true
+          docker ps -a
