@@ -35,7 +35,6 @@ type Files struct {
 type templateData struct {
 	Domain            string
 	SanitizedDomain   string
-	UnderscoreDomain  string // SanitizedDomain with '-' replaced by '_' (for nginx variable names)
 	DomainAliases     []string
 	RedirectAliases   bool
 	ServerNames       string // names the app is served on: Domain, plus aliases unless they redirect
@@ -49,7 +48,6 @@ func Render(site Site) (Files, error) {
 	data := templateData{
 		Domain:            site.Domain,
 		SanitizedDomain:   site.Name,
-		UnderscoreDomain:  strings.ReplaceAll(site.Name, "-", "_"),
 		DomainAliases:     site.Aliases,
 		RedirectAliases:   site.RedirectAliases,
 		ServerNames:       site.Domain,
@@ -107,16 +105,62 @@ func render(templates fs.FS, name string, data templateData) (string, error) {
 	return out.String(), nil
 }
 
-// Install installs nginx and certbot when missing, removes the distribution's default site,
-// and enables nginx.
+// SharedConfig is installed once per host as /etc/nginx/conf.d/00-local-deploy.conf. It
+// holds what every site shares: nginx rejects a variable defined twice, so the WebSocket
+// map cannot live in each site's files.
+const SharedConfig = `# Managed by local-deploy: shared by every site on this host.
+
+# The Connection header sent upstream: "upgrade" for WebSocket requests, otherwise empty,
+# which lets nginx reuse upstream keepalive connections.
+map $http_upgrade $local_deploy_connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+
+# Requests for a name that no site serves, such as a bare IP address or a destroyed site
+# whose DNS still points here, get no response instead of another site's content (M-04).
+# nginx 1.18 lacks ssl_reject_handshake, so HTTPS uses a self-signed certificate. The listen
+# options match the sites' (http2), as nginx applies them per address.
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+    return 444;
+}
+
+server {
+    listen 443 ssl http2 default_server;
+    listen [::]:443 ssl http2 default_server;
+    server_name _;
+    ssl_certificate     /etc/nginx/local-deploy/default.crt;
+    ssl_certificate_key /etc/nginx/local-deploy/default.key;
+    return 444;
+}
+`
+
+const (
+	sharedConfigPath = "/etc/nginx/conf.d/00-local-deploy.conf"
+	defaultCertDir   = "/etc/nginx/local-deploy"
+)
+
+// Install installs nginx and certbot when missing, replaces the distribution's default
+// site with the shared local-deploy configuration, and enables nginx.
 func (n *Nginx) Install(ctx context.Context) error {
 	script := strings.Join([]string{
 		"export DEBIAN_FRONTEND=noninteractive",
-		"if ! command -v nginx >/dev/null 2>&1 || ! command -v certbot >/dev/null 2>&1; then " +
-			"apt-get update -qq && apt-get install -y -qq nginx certbot python3-certbot-nginx; fi",
-		"mkdir -p /var/www/html/.well-known/acme-challenge",
+		"if ! command -v nginx >/dev/null 2>&1 || ! command -v certbot >/dev/null 2>&1 || ! command -v openssl >/dev/null 2>&1; then " +
+			"apt-get update -qq && apt-get install -y -qq nginx certbot python3-certbot-nginx openssl; fi",
+		"mkdir -p /var/www/html/.well-known/acme-challenge " + defaultCertDir,
+		fmt.Sprintf("if [ ! -f %[1]s/default.crt ]; then openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -subj /CN=local-deploy-default "+
+			"-keyout %[1]s/default.key -out %[1]s/default.crt 2>/dev/null && chmod 600 %[1]s/default.key; fi", defaultCertDir),
 		"rm -f /etc/nginx/sites-enabled/default",
-		"systemctl enable --now nginx",
+		// The shared file, kept only if nginx accepts it (for example, no other default_server).
+		fmt.Sprintf("if [ -f %[1]s ]; then cp -p %[1]s %[1]s.bak; fi", sharedConfigPath),
+		fmt.Sprintf("printf '%%s' %s > %s", quote(SharedConfig), sharedConfigPath),
+		fmt.Sprintf("if ! nginx -t; then if [ -f %[1]s.bak ]; then mv -f %[1]s.bak %[1]s; else rm -f %[1]s; fi; exit 1; fi", sharedConfigPath),
+		"rm -f " + sharedConfigPath + ".bak",
+		"systemctl enable nginx",
+		"systemctl reload-or-restart nginx",
 	}, " && ")
 	if _, err := n.host.RunSudo(ctx, script); err != nil {
 		return fmt.Errorf("install nginx and certbot: %w", err)

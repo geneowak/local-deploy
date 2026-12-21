@@ -176,9 +176,9 @@ local-deploy <command> [-e <env>] [flags]
 | :--- | :--- |
 | `drivers` | List the app drivers. |
 | `setup <app>` | Add the driver's scaffold to the project. `--with-nginx` also copies the nginx templates to `.deploy/nginx/`; `--force` replaces existing files. |
-| `init` | Prepare the server: Docker, nginx, Certbot, UFW (`--ufw=false` to skip), the site directory and its ports. Safe to re-run. |
+| `init` | Prepare the server: Docker, nginx, Certbot, UFW (`--ufw=false` to skip), the site directory and its ports. Safe to re-run; re-running it is also how a site switches to another driver. |
 | `check` | Validate the project and check the server, changing nothing. |
-| `deploy` | Build, ship and switch traffic to a new release. `--setup-ssl` gets a certificate afterwards. |
+| `deploy` | Build, ship and switch traffic to a new release. Needs a prior `init`. `--setup-ssl` gets a certificate afterwards. |
 | `status` | Show the live release, slot health, containers and certificate. `--json` for scripts. |
 | `logs` | Show container logs: the live slot by default, `--service <name>`, or `--all`; `-f` to follow. |
 | `rollback` | Move traffic back to the previous release, if the driver allows it. |
@@ -374,19 +374,28 @@ Each site gets its own directory and its own pair of loopback ports:
 
 ```text
 /opt/deployments/
-├── example-com/            127.0.0.1:8080 (blue), 8081 (green)
+├── example_com/            127.0.0.1:8080 (blue), 8081 (green)
 │   ├── .deploy.lock
 │   ├── state.json
 │   ├── docker-compose.yml
 │   ├── shared/.env
 │   └── data/
-├── admin-example-com/      8082, 8083
-└── api-example-com/        8084, 8085
+├── admin_example_com/      8082, 8083
+└── api_example_com/        8084, 8085
 ```
 
-`init` picks the next free pair by reading every site's `state.json` and the ports in use (`ss -tln`).
-It refuses domains or aliases that another site already serves. Set `DEPLOY_BLUE_PORT` and
-`DEPLOY_GREEN_PORT` to choose the ports yourself.
+The site name is the domain with dots replaced by underscores, so two domains never share a directory.
+`init` picks the next free pair by reading every site's `state.json` and the ports in use (`ss -tln`),
+under a host-wide lock so two sites set up at once never get the same ports. It refuses domains or
+aliases that another site already serves. Set `DEPLOY_BLUE_PORT` and `DEPLOY_GREEN_PORT` to choose the
+ports yourself; a live site keeps its ports.
+
+Every command checks that the site's `state.json` belongs to the env file's domain and driver before
+changing anything. `DEPLOY_PATH` belongs to a `local-deploy` group with the deploy user in it, so
+site directories and locks need no root. One deploy user per server is supported.
+
+Requests for names no site serves, such as the server's bare IP address, get no response (nginx `444`)
+instead of another site's pages.
 
 ## Rollback, destroy and cleanup
 

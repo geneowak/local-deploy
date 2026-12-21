@@ -46,6 +46,11 @@ func Status(ctx context.Context, d Deps, s Site) (*StatusReport, error) {
 	if err != nil {
 		return nil, err
 	}
+	if st != nil {
+		if st, err = loadSite(ctx, h, s); err != nil {
+			return nil, err
+		}
+	}
 	proxyStatus, err := d.Proxy.Status(ctx, cfg.Domain, cfg.SanitizedDomain)
 	if err != nil {
 		return nil, err

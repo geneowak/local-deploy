@@ -269,7 +269,7 @@ func (c *Config) validate() error {
 	return nil
 }
 
-// AppDeployDir returns the site's directory on the host, e.g. /opt/deployments/example-com.
+// AppDeployDir returns the site's directory on the host, e.g. /opt/deployments/example_com.
 func (c *Config) AppDeployDir() string {
 	return c.DeployPath + "/" + c.SanitizedDomain
 }
@@ -279,9 +279,11 @@ func (c *Config) AllDomains() []string {
 	return append([]string{c.Domain}, c.DomainAliases...)
 }
 
-// SanitizeDomain converts a domain into a directory and Compose project name.
+// SanitizeDomain converts a domain into the site's name: its directory, Compose project and
+// nginx file names. Dots become underscores, which hostnames never contain, so two domains
+// never share a name (C-03): with dashes, foo-bar.example.com and foo.bar-example.com would.
 func SanitizeDomain(domain string) string {
-	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(domain)), ".", "-")
+	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(domain)), ".", "_")
 }
 
 // ValidatePlatform accepts "auto" or a single linux/<arch>[/<variant>] platform. Multi-platform

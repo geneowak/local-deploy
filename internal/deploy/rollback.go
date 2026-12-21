@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
-	"strings"
 	"time"
 
 	"github.com/geneowak/local-deploy/internal/driver"
@@ -89,11 +87,11 @@ func Rollback(ctx context.Context, d Deps, s Site, decision RollbackDecision) er
 	defer held.Release()
 
 	siteDir := s.dir()
-	st, err := LoadState(ctx, h, siteDir)
+	st, err := loadSite(ctx, h, s)
 	if err != nil {
 		return err
 	}
-	if st == nil || st.Status != StatusActive {
+	if st.Status != StatusActive {
 		return fmt.Errorf("%s has no active release to roll back", cfg.Domain)
 	}
 	if st.PreviousSlot == "" || st.PreviousImage == "" {
@@ -120,7 +118,7 @@ func Rollback(ctx context.Context, d Deps, s Site, decision RollbackDecision) er
 		return err
 	}
 
-	if hasSidecars(ctx, h, siteDir) {
+	if len(st.Sidecars) > 0 {
 		con.Stepf("Moving sidecars back to %s", image)
 		if _, err := h.Run(ctx, siteCompose(siteDir, image, "sidecars").String("up", "-d")); err != nil {
 			return fmt.Errorf("update sidecars: %w", err)
@@ -138,11 +136,4 @@ func Rollback(ctx context.Context, d Deps, s Site, decision RollbackDecision) er
 	}
 	con.Successf("%s is serving %s on %s again", cfg.Domain, image, slot)
 	return nil
-}
-
-// hasSidecars reports whether the server-side compose file has services in the sidecars
-// profile.
-func hasSidecars(ctx context.Context, h Host, siteDir string) bool {
-	data, err := h.ReadFile(ctx, path.Join(siteDir, "docker-compose.yml"))
-	return err == nil && strings.Contains(string(data), "- sidecars")
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/geneowak/local-deploy/internal/config"
+	"github.com/geneowak/local-deploy/internal/ui"
 )
 
 // Slot is one of the two release slots: traffic goes to one while the other receives the
@@ -49,10 +50,15 @@ const (
 	portRangeEnd   = 9998
 )
 
+// stateSchema is the state.json format this version reads and writes.
+const stateSchema = 1
+
 // State is the site's <site dir>/state.json.
 type State struct {
+	SchemaVersion   int        `json:"schema_version"`
 	AppType         string     `json:"app_type"`
 	WebServer       string     `json:"webserver"`
+	DeployUser      string     `json:"deploy_user"`
 	Status          SiteStatus `json:"status"`
 	Domain          string     `json:"domain"`
 	DomainAliases   []string   `json:"domain_aliases,omitempty"`
@@ -65,6 +71,7 @@ type State struct {
 	ActiveImage     string     `json:"active_image"`
 	PreviousSlot    Slot       `json:"previous_slot"`
 	PreviousImage   string     `json:"previous_image"`
+	Sidecars        []string   `json:"sidecars,omitempty"` // services running the app image (M-14)
 	SSLEnabled      bool       `json:"ssl_enabled"`
 	UpdatedAt       time.Time  `json:"updated_at"`
 }
@@ -102,15 +109,24 @@ func LoadState(ctx context.Context, h Host, siteDir string) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseState(statePath(siteDir), raw)
+}
+
+func parseState(name string, raw []byte) (*State, error) {
 	var st State
 	if err := json.Unmarshal(raw, &st); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", statePath(siteDir), err)
+		return nil, fmt.Errorf("parse %s: %w", name, err)
+	}
+	if st.SchemaVersion != stateSchema {
+		return nil, ui.WithHint(fmt.Errorf("%s has schema version %d; this local-deploy reads version %d", name, st.SchemaVersion, stateSchema),
+			"it was written by another local-deploy version: use that version for this site")
 	}
 	return &st, nil
 }
 
 // SaveState atomically replaces the site's state.json.
 func SaveState(ctx context.Context, h Host, siteDir string, st *State) error {
+	st.SchemaVersion = stateSchema
 	st.UpdatedAt = time.Now().UTC()
 	payload, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
@@ -119,44 +135,78 @@ func SaveState(ctx context.Context, h Host, siteDir string, st *State) error {
 	return h.WriteFile(ctx, statePath(siteDir), append(payload, '\n'), 0o644)
 }
 
-const stateSeparator = "---local-deploy-state---"
+// loadSite loads the site's state and checks that it belongs to this env file: the same
+// domain (C-03) and the same app driver (H-08). A site without state needs `init` (Q-17).
+func loadSite(ctx context.Context, h Host, s Site) (*State, error) {
+	st, err := LoadState(ctx, h, s.dir())
+	if err != nil {
+		return nil, err
+	}
+	if st == nil {
+		return nil, ui.WithHint(fmt.Errorf("%s is not set up on %s", s.Config.Domain, s.Config.Host), "run `local-deploy init` first")
+	}
+	if err := st.belongsTo(s); err != nil {
+		return nil, err
+	}
+	if st.AppType != s.Driver.Name {
+		return nil, ui.WithHint(fmt.Errorf("%s was set up as a %s app, but DEPLOY_APP is %s", s.Config.Domain, st.AppType, s.Driver.Name),
+			"to switch the app driver, run `local-deploy init` again")
+	}
+	return st, nil
+}
 
-// peerStates loads the state of every other site under deployPath.
+// belongsTo fails if the state in the site's directory is another domain's.
+func (st *State) belongsTo(s Site) error {
+	if st.Domain != s.Config.Domain {
+		return fmt.Errorf("%s belongs to %s, not %s: refusing to touch another site", statePath(s.dir()), st.Domain, s.Config.Domain)
+	}
+	return nil
+}
+
+const stateMarker = "---local-deploy-state--- "
+
+// peerStates loads the state of every other site under deployPath. An unreadable peer is
+// an error: skipping it would treat its ports and domains as free (M-13).
 func peerStates(ctx context.Context, h Host, deployPath, self string) ([]State, error) {
-	cmd := fmt.Sprintf(`for f in %s/*/state.json; do [ -f "$f" ] && cat "$f" && printf '\n%s\n'; done; true`,
-		quote(deployPath), stateSeparator)
+	cmd := fmt.Sprintf(`for f in %s/*/state.json; do [ -f "$f" ] && printf '\n%s%%s\n' "$f" && cat "$f"; done; true`,
+		quote(deployPath), stateMarker)
 	out, err := h.Run(ctx, cmd)
 	if err != nil {
 		return nil, fmt.Errorf("read other sites' state: %w", err)
 	}
 	var peers []State
-	for chunk := range strings.SplitSeq(out, stateSeparator) {
-		var st State
-		if strings.TrimSpace(chunk) == "" || json.Unmarshal([]byte(chunk), &st) != nil {
-			continue // a damaged peer must not block this site
+	for chunk := range strings.SplitSeq(out, "\n"+stateMarker) {
+		name, raw, _ := strings.Cut(chunk, "\n")
+		if strings.TrimSpace(name) == "" || path.Base(path.Dir(name)) == self {
+			continue
 		}
-		if st.SanitizedDomain != self {
-			peers = append(peers, st)
+		st, err := parseState(name, []byte(raw))
+		if err != nil {
+			return nil, ui.WithHint(err, "another site's state is unreadable; fix or remove it so its ports and domains stay reserved")
 		}
+		peers = append(peers, *st)
 	}
 	return peers, nil
 }
 
-// AllocatePorts returns the site's blue and green host ports. It rejects domains and ports
-// claimed by other sites on the host, and a different web server. Explicit
-// DEPLOY_BLUE_PORT/DEPLOY_GREEN_PORT win; otherwise the site keeps the ports in its state, or
-// gets the lowest free pair from 8080/8081 that no process listens on.
-func AllocatePorts(ctx context.Context, h Host, cfg *config.Config, existing *State) (blue, green int, err error) {
+// checkPeers applies the host-wide rules against the other sites: one web server and one
+// deploy user per host (Q-18), and no domain served twice. It returns the ports the other
+// sites claim, with the domain claiming each.
+func checkPeers(ctx context.Context, h Host, cfg *config.Config) (map[int]string, error) {
 	peers, err := peerStates(ctx, h, cfg.DeployPath, cfg.SanitizedDomain)
 	if err != nil {
-		return 0, 0, err
+		return nil, err
 	}
 	claimedPorts := map[int]string{}
 	claimedDomains := map[string]string{}
 	for _, peer := range peers {
 		if peer.WebServer != "" && peer.WebServer != cfg.WebServer {
-			return 0, 0, fmt.Errorf("web server conflict: %s uses %s on this host, but %s is configured for %s",
+			return nil, fmt.Errorf("web server conflict: %s uses %s on this host, but %s is configured for %s",
 				peer.Domain, peer.WebServer, cfg.Domain, cfg.WebServer)
+		}
+		if peer.DeployUser != "" && peer.DeployUser != cfg.User {
+			return nil, ui.WithHint(fmt.Errorf("%s is deployed by %s on this host; local-deploy supports one deploy user per host", peer.Domain, peer.DeployUser),
+				fmt.Sprintf("set DEPLOY_USER=%s", peer.DeployUser))
 		}
 		for _, p := range []int{peer.BluePort, peer.GreenPort} {
 			if p > 0 {
@@ -171,10 +221,17 @@ func AllocatePorts(ctx context.Context, h Host, cfg *config.Config, existing *St
 	}
 	for _, d := range cfg.AllDomains() {
 		if owner, taken := claimedDomains[d]; taken {
-			return 0, 0, fmt.Errorf("domain %s is already used on this host by the %s site", d, owner)
+			return nil, fmt.Errorf("domain %s is already used on this host by the %s site", d, owner)
 		}
 	}
+	return claimedPorts, nil
+}
 
+// allocatePorts returns the site's blue and green host ports. Explicit
+// DEPLOY_BLUE_PORT/DEPLOY_GREEN_PORT win; otherwise the site keeps the ports in its state,
+// or gets the lowest free pair from 8080/8081 that no other site claims and no process
+// listens on. Callers hold the host's ports lock (M-07).
+func allocatePorts(ctx context.Context, h Host, cfg *config.Config, existing *State, claimed map[int]string) (blue, green int, err error) {
 	listening, err := listeningPorts(ctx, h)
 	if err != nil {
 		return 0, 0, err
@@ -184,13 +241,13 @@ func AllocatePorts(ctx context.Context, h Host, cfg *config.Config, existing *St
 		delete(listening, existing.GreenPort)
 	}
 	free := func(p int) bool {
-		_, claimed := claimedPorts[p]
-		return !claimed && !listening[p]
+		_, taken := claimed[p]
+		return !taken && !listening[p]
 	}
 
 	if cfg.BluePort != 0 && cfg.GreenPort != 0 {
 		for _, p := range []int{cfg.BluePort, cfg.GreenPort} {
-			if owner, taken := claimedPorts[p]; taken {
+			if owner, taken := claimed[p]; taken {
 				return 0, 0, fmt.Errorf("port %d is already used by the %s site", p, owner)
 			}
 			if listening[p] {
@@ -200,8 +257,8 @@ func AllocatePorts(ctx context.Context, h Host, cfg *config.Config, existing *St
 		return cfg.BluePort, cfg.GreenPort, nil
 	}
 	if existing != nil && existing.BluePort > 0 && existing.GreenPort > 0 {
-		_, blueTaken := claimedPorts[existing.BluePort]
-		_, greenTaken := claimedPorts[existing.GreenPort]
+		_, blueTaken := claimed[existing.BluePort]
+		_, greenTaken := claimed[existing.GreenPort]
 		if !blueTaken && !greenTaken {
 			return existing.BluePort, existing.GreenPort, nil
 		}
@@ -212,6 +269,22 @@ func AllocatePorts(ctx context.Context, h Host, cfg *config.Config, existing *St
 		}
 	}
 	return 0, 0, fmt.Errorf("no free blue/green port pair between %d and %d", portRangeStart, portRangeEnd+1)
+}
+
+// checkPorts verifies, before a deploy builds anything (M-08), that the site's ports in
+// state are still its own and match the env file.
+func checkPorts(cfg *config.Config, st *State, claimed map[int]string) error {
+	if (cfg.BluePort != 0 || cfg.GreenPort != 0) && (cfg.BluePort != st.BluePort || cfg.GreenPort != st.GreenPort) {
+		return ui.WithHint(fmt.Errorf("DEPLOY_BLUE_PORT/DEPLOY_GREEN_PORT (%d/%d) differ from the site's ports (%d/%d)",
+			cfg.BluePort, cfg.GreenPort, st.BluePort, st.GreenPort), "run `local-deploy init` to change the ports")
+	}
+	for _, p := range []int{st.BluePort, st.GreenPort} {
+		if owner, taken := claimed[p]; taken {
+			return ui.WithHint(fmt.Errorf("port %d of %s is also claimed by the %s site", p, cfg.Domain, owner),
+				"run `local-deploy init` to pick free ports")
+		}
+	}
+	return nil
 }
 
 // listeningPorts returns the TCP ports with a listener on the host.

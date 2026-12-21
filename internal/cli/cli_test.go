@@ -220,10 +220,11 @@ func TestEnvironmentSelection(t *testing.T) {
 func TestFlagsOverrideSettings(t *testing.T) {
 	dir := project(t, "go", "production")
 	ta := newTestApp(t, dir, "", nil)
-	// The platform override reaches the config; the fake host is amd64, so the deploy runs.
+	// The overrides reach the config. The fake host has no site, so the deploy connects and
+	// then stops at its first host check.
 	err := ta.Run(t.Context(), []string{"deploy", "--force", "--platform", "linux/amd64", "--keep-releases", "5", "--ssl-email", "ops@example.com"})
-	if err == nil || !strings.Contains(err.Error(), "health") {
-		t.Fatalf("deploy = %v, want it to reach the health check", err)
+	if err == nil || !strings.Contains(err.Error(), "not set up") {
+		t.Fatalf("deploy = %v, want it to reach the host", err)
 	}
 	cfg := ta.connected[0]
 	if cfg.Platform != "linux/amd64" || cfg.KeepReleases != 5 || cfg.SSLEmail != "ops@example.com" {

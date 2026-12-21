@@ -44,19 +44,24 @@ func FuzzParseEnvBytes(f *testing.F) {
 }
 
 // FuzzSanitizeDomain checks that every valid domain becomes a safe single path segment and
-// compose project name. (Injectivity, so two domains never share a directory, is Phase 8.)
+// compose project name, and that two different domains never get the same name (C-03).
 func FuzzSanitizeDomain(f *testing.F) {
-	for _, seed := range []string{"example.com", "a-b.example.com", "EXAMPLE.com", "xn--bcher-kva.example"} {
-		f.Add(seed)
-	}
-	safe := regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
-	f.Fuzz(func(t *testing.T, domain string) {
-		if !domainRegex.MatchString(strings.ToLower(domain)) {
+	f.Add("foo-bar.example.com", "foo.bar-example.com")
+	f.Add("example.com", "EXAMPLE.com")
+	f.Add("a-b.example.com", "a.b.example.com")
+	f.Add("xn--bcher-kva.example", "xn.bcher-kva.example")
+	safe := regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+	valid := func(d string) bool { return domainRegex.MatchString(strings.ToLower(d)) }
+	f.Fuzz(func(t *testing.T, a, b string) {
+		if !valid(a) {
 			return
 		}
-		got := SanitizeDomain(domain)
+		got := SanitizeDomain(a)
 		if !safe.MatchString(got) || len(got) > 253 {
-			t.Fatalf("SanitizeDomain(%q) = %q, not a safe path segment", domain, got)
+			t.Fatalf("SanitizeDomain(%q) = %q, not a safe path segment", a, got)
+		}
+		if valid(b) && !strings.EqualFold(a, b) && SanitizeDomain(b) == got {
+			t.Fatalf("%q and %q share the site name %q", a, b, got)
 		}
 	})
 }

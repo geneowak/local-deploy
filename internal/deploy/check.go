@@ -95,7 +95,7 @@ func buildPlatform(ctx context.Context, h Host, configured string) (string, erro
 }
 
 // Check validates the local project and checks, without changing anything, that the host
-// is ready for a deploy: SSH, sudo, Docker Compose, nginx, platform and free ports.
+// is ready for a deploy: SSH, sudo, Docker, nginx, platform, the site's state and its ports.
 func Check(ctx context.Context, d Deps, s Site, opts CheckOptions) error {
 	con, cfg := d.Console, s.Config
 
@@ -143,14 +143,28 @@ func Check(ctx context.Context, d Deps, s Site, opts CheckOptions) error {
 		return ui.WithHint(errors.New("nginx is not running on the host"), "run `local-deploy init` first")
 	}
 
+	claimed, err := checkPeers(ctx, d.Host, cfg)
+	if err != nil {
+		return err
+	}
 	state, err := LoadState(ctx, d.Host, s.dir())
 	if err != nil {
 		return err
 	}
-	blue, green, err := AllocatePorts(ctx, d.Host, cfg, state)
-	if err != nil {
+	if state == nil {
+		blue, green, err := allocatePorts(ctx, d.Host, cfg, nil, claimed)
+		if err != nil {
+			return err
+		}
+		con.Warnf("%s is not set up yet: `local-deploy init` would use ports %d/%d", cfg.Domain, blue, green)
+		return nil
+	}
+	if state, err = loadSite(ctx, d.Host, s); err != nil {
 		return err
 	}
-	con.Successf("Host ready (blue/green ports %d/%d)", blue, green)
+	if err := checkPorts(cfg, state, claimed); err != nil {
+		return err
+	}
+	con.Successf("Host ready (blue/green ports %d/%d)", state.BluePort, state.GreenPort)
 	return nil
 }

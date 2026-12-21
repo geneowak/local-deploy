@@ -77,7 +77,7 @@ func TestParse_DefaultsAndDriverFallbacks(t *testing.T) {
 	}
 	want := &Config{
 		App: "laravel", Host: "203.0.113.10", Port: 22, User: "deploy",
-		Domain: "example.com", SanitizedDomain: "example-com", RedirectAliases: true,
+		Domain: "example.com", SanitizedDomain: "example_com", RedirectAliases: true,
 		DeployPath: "/opt/deployments", Platform: "auto", Dockerfile: "Dockerfile", ComposeFile: "docker-compose.deploy.yml",
 		WebServer: "nginx", NginxTemplateDir: ".deploy/nginx", ClientMaxBodySize: "20m",
 		SSLEmail: "admin@example.com", UFW: true,
@@ -91,7 +91,7 @@ func TestParse_DefaultsAndDriverFallbacks(t *testing.T) {
 	if !maps.Equal(appEnv, map[string]string{"APP_KEY": "base64:secret="}) {
 		t.Fatalf("appEnv = %v", appEnv)
 	}
-	if cfg.AppDeployDir() != "/opt/deployments/example-com" {
+	if cfg.AppDeployDir() != "/opt/deployments/example_com" {
 		t.Fatalf("AppDeployDir = %q", cfg.AppDeployDir())
 	}
 

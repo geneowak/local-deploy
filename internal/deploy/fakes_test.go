@@ -41,7 +41,8 @@ type fakeHost struct {
 	dialTarget     string // where DialTCP really connects
 	failOn         string // Run fails for commands containing this
 	reconnected    int
-	locks          int  // currently held
+	locks          int // currently held
+	held           map[string]bool
 	lockLost       bool // held locks report that they were lost
 	noDockerAccess bool // docker info fails, as before the user joined the docker group
 }
@@ -49,7 +50,7 @@ type fakeHost struct {
 var _ deploy.Host = (*fakeHost)(nil)
 
 func newFakeHost() *fakeHost {
-	return &fakeHost{platform: "linux/arm64", files: map[string]string{}}
+	return &fakeHost{platform: "linux/arm64", files: map[string]string{}, held: map[string]bool{}}
 }
 
 func (f *fakeHost) Run(_ context.Context, cmd string) (string, error) {
@@ -63,7 +64,7 @@ func (f *fakeHost) Run(_ context.Context, cmd string) (string, error) {
 		var out strings.Builder
 		for name, data := range f.files {
 			if strings.HasSuffix(name, "/state.json") {
-				out.WriteString(data + "\n---local-deploy-state---\n")
+				out.WriteString("\n---local-deploy-state--- " + name + "\n" + data)
 			}
 		}
 		return out.String(), nil
@@ -163,19 +164,21 @@ func (f *fakeHost) DialTCP(ctx context.Context, addr string) (net.Conn, error) {
 
 func (f *fakeHost) Platform(context.Context) (string, error) { return f.platform, nil }
 
-func (f *fakeHost) Lock(context.Context, string, time.Duration) (deploy.Lock, error) {
+func (f *fakeHost) Lock(_ context.Context, name string, _ time.Duration) (deploy.Lock, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.locks > 0 {
-		return nil, fmt.Errorf("lock already held")
+	if f.held[name] {
+		return nil, fmt.Errorf("lock %s already held", name)
 	}
+	f.held[name] = true
 	f.locks++
-	return &fakeLock{host: f}, nil
+	return &fakeLock{host: f, name: name}, nil
 }
 
 // fakeLock is a lock on fakeHost; setting host.lockLost makes it report a lost lock.
 type fakeLock struct {
 	host     *fakeHost
+	name     string
 	released bool
 }
 
@@ -194,6 +197,7 @@ func (l *fakeLock) Release() error {
 	if !l.released {
 		l.released = true
 		l.host.locks--
+		delete(l.host.held, l.name)
 	}
 	return nil
 }
@@ -201,6 +205,9 @@ func (l *fakeLock) Release() error {
 func (f *fakeHost) Reconnect(context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.locks > 0 { // a real reconnect ends the sessions that hold locks
+		return errors.New("reconnect while holding a lock")
+	}
 	f.reconnected++
 	return nil
 }
@@ -351,11 +358,20 @@ func scaffoldSite(t *testing.T, app string) deploy.Site {
 	return deploy.NewSite(drv, cfg, appEnv, dir)
 }
 
+// initSite records the site as initialized, as `init` would.
+func initSite(t *testing.T, e *env, s deploy.Site) {
+	t.Helper()
+	st := activeState(s)
+	st.Status, st.ActiveSlot, st.ActiveImage = deploy.StatusInitialized, "", ""
+	mustSaveState(t, e.host, s, st)
+}
+
 // activeState is a site state with blue (v1) live and nothing before it.
 func activeState(s deploy.Site) *deploy.State {
 	return &deploy.State{
 		AppType:         s.Driver.Name,
 		WebServer:       "nginx",
+		DeployUser:      s.Config.User,
 		Status:          deploy.StatusActive,
 		Domain:          s.Config.Domain,
 		SanitizedDomain: s.Config.SanitizedDomain,

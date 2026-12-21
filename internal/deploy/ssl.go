@@ -16,11 +16,11 @@ type SSLOptions struct {
 // HTTPS. The site must have an active release, because Certbot verifies the domain over HTTP.
 func SSL(ctx context.Context, d Deps, s Site, opts SSLOptions) error {
 	cfg := s.Config
-	st, err := LoadState(ctx, d.Host, s.dir())
+	st, err := loadSite(ctx, d.Host, s)
 	if err != nil {
 		return err
 	}
-	if st == nil || st.Status != StatusActive || st.ActivePort() == 0 {
+	if st.Status != StatusActive || st.ActivePort() == 0 {
 		return ui.WithHint(fmt.Errorf("%s has no active release", cfg.Domain), "run `local-deploy deploy` before `ssl`")
 	}
 	question := fmt.Sprintf("Request a Let's Encrypt certificate for %s (email %s)?", cfg.Domain, cfg.SSLEmail)
@@ -33,7 +33,7 @@ func SSL(ctx context.Context, d Deps, s Site, opts SSLOptions) error {
 		return err
 	}
 	defer held.Release()
-	if st, err = LoadState(ctx, d.Host, s.dir()); err != nil { // reread under the lock
+	if st, err = loadSite(ctx, d.Host, s); err != nil { // reread under the lock (H-07)
 		return err
 	}
 	return enableTLS(ctx, d, s, st)

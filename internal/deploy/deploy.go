@@ -64,7 +64,20 @@ func Deploy(ctx context.Context, d Deps, s Site, opts DeployOptions) error {
 	}
 	defer held.Release()
 
-	r := &release{d: d, s: s, opts: opts, project: p, lock: held}
+	// Conflicts surface now, not after minutes of building and uploading (M-08).
+	st, err := loadSite(ctx, d.Host, s)
+	if err != nil {
+		return err
+	}
+	claimed, err := checkPeers(ctx, d.Host, cfg)
+	if err != nil {
+		return err
+	}
+	if err := checkPorts(cfg, st, claimed); err != nil {
+		return err
+	}
+
+	r := &release{d: d, s: s, opts: opts, project: p, lock: held, state: st, slot: st.NextSlot()}
 	if err := r.build(ctx); err != nil {
 		return err
 	}
@@ -129,43 +142,23 @@ func (r *release) transfer(ctx context.Context) error {
 	return nil
 }
 
-// prepare writes everything the new slot needs: state with ports, shared/.env, the
-// server-side compose file and the driver's data paths. It also starts backing services.
+// prepare writes everything the new slot needs: shared/.env, the server-side compose file
+// and the driver's data paths. It also starts backing services.
 func (r *release) prepare(ctx context.Context) error {
-	con, cfg, h := r.d.Console, r.s.Config, r.d.Host
+	con, cfg, h, st := r.d.Console, r.s.Config, r.d.Host, r.state
 	siteDir := r.s.dir()
-
-	st, err := LoadState(ctx, h, siteDir)
-	if err != nil {
-		return err
-	}
-	blue, green, err := AllocatePorts(ctx, h, cfg, st)
-	if err != nil {
-		return err
-	}
-	if st == nil {
-		st = &State{
-			AppType:         r.s.Driver.Name,
-			WebServer:       cfg.WebServer,
-			Status:          StatusInitialized,
-			Domain:          cfg.Domain,
-			DomainAliases:   cfg.DomainAliases,
-			RedirectAliases: cfg.RedirectAliases,
-			SanitizedDomain: cfg.SanitizedDomain,
-		}
-	}
-	st.BluePort, st.GreenPort, st.ContainerPort = blue, green, cfg.ContainerPort
-	r.state, r.slot = st, st.NextSlot()
+	st.ContainerPort = cfg.ContainerPort
 
 	con.Stepf("Updating shared/.env")
 	if err := syncSharedEnv(ctx, h, con, r.s); err != nil {
 		return err
 	}
 
+	var err error
 	r.compose, err = compose.Transform(ctx, r.project.compose, compose.TransformOptions{
 		ProjectName:      cfg.SanitizedDomain,
-		BluePort:         blue,
-		GreenPort:        green,
+		BluePort:         st.BluePort,
+		GreenPort:        st.GreenPort,
 		ContainerPort:    cfg.ContainerPort,
 		StopGracePeriod:  cfg.StopGracePeriod,
 		AppEnv:           r.s.AppEnv,
@@ -277,6 +270,7 @@ func (r *release) finalize(ctx context.Context) error {
 	st.DomainAliases, st.RedirectAliases = cfg.DomainAliases, cfg.RedirectAliases
 	st.PreviousSlot, st.PreviousImage = oldSlot, oldImage
 	st.ActiveSlot, st.ActiveImage = r.slot, r.image
+	st.Sidecars = r.compose.SidecarServices
 	if err := SaveState(ctx, h, siteDir, st); err != nil {
 		return err
 	}

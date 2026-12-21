@@ -40,12 +40,21 @@ func TestNginxSyntax(t *testing.T) {
 		t.Fatal("this test needs docker")
 	}
 	dir := t.TempDir()
-	for _, sub := range []string{"conf.d", "sites-enabled", "letsencrypt/live"} {
+	for _, sub := range []string{"conf.d", "sites-enabled", "letsencrypt/live", "local-deploy"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	write(t, filepath.Join(dir, "nginx.conf"), nginxConf)
+	// What init installs once per host: the shared map and the catch-all servers.
+	write(t, filepath.Join(dir, "conf.d", "00-local-deploy.conf"), proxy.SharedConfig)
+	writeCertificate(t, filepath.Join(dir, "local-deploy"), "local-deploy-default")
+	if err := os.Rename(filepath.Join(dir, "local-deploy", "fullchain.pem"), filepath.Join(dir, "local-deploy", "default.crt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, "local-deploy", "privkey.pem"), filepath.Join(dir, "local-deploy", "default.key")); err != nil {
+		t.Fatal(err)
+	}
 
 	variants := []struct {
 		name     string
@@ -63,7 +72,7 @@ func TestNginxSyntax(t *testing.T) {
 	for _, d := range drivers.Builtin {
 		for _, v := range variants {
 			domain := d.Name + "-" + v.name + ".example.com"
-			name := strings.ReplaceAll(domain, ".", "-")
+			name := strings.ReplaceAll(domain, ".", "_")
 			var aliases []string
 			for _, a := range v.aliases {
 				aliases = append(aliases, a+"."+domain)
@@ -91,6 +100,7 @@ func TestNginxSyntax(t *testing.T) {
 				"-v", filepath.Join(dir, "conf.d")+":/etc/nginx/conf.d:ro",
 				"-v", filepath.Join(dir, "sites-enabled")+":/etc/nginx/sites-enabled:ro",
 				"-v", filepath.Join(dir, "letsencrypt")+":/etc/letsencrypt:ro",
+				"-v", filepath.Join(dir, "local-deploy")+":/etc/nginx/local-deploy:ro",
 				image, "nginx", "-t").CombinedOutput()
 			if err != nil {
 				t.Fatalf("nginx -t failed: %v\n%s", err, out)

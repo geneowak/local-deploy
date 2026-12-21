@@ -73,7 +73,7 @@ The tests in `internal/deploy` check this with scripted failures.
 ## On the server
 
 ```text
-/opt/deployments/<site>/        DEPLOY_PATH/<domain with dots replaced by dashes>
+/opt/deployments/<site>/        DEPLOY_PATH/<domain with dots replaced by underscores>
 ├── .deploy.lock                held while a command runs
 ├── state.json                  slots, ports, live and previous image
 ├── docker-compose.yml          generated from docker-compose.deploy.yml

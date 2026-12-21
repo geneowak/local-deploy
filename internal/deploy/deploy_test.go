@@ -68,7 +68,7 @@ func TestLifecycle(t *testing.T) {
 		t.Fatalf("Deploy 1: %v", err)
 	}
 	st1 := mustLoadState(t, e.host, s)
-	if st1.ActiveSlot != deploy.Blue || st1.Status != deploy.StatusActive || st1.ActiveImage != "example-com-app:20261113-100000" {
+	if st1.ActiveSlot != deploy.Blue || st1.Status != deploy.StatusActive || st1.ActiveImage != "example_com-app:20261113-100000" {
 		t.Fatalf("state after deploy 1: %+v", st1)
 	}
 	if e.docker.builds[0].Platform != "linux/arm64" || e.host.loaded != 1 {
@@ -80,7 +80,7 @@ func TestLifecycle(t *testing.T) {
 	}
 	cmds := e.host.allCmds()
 	for _, want := range []string{
-		"APP_IMAGE=example-com-app:20261113-100000 docker compose --env-file shared/.env --profile blue up -d --force-recreate app-blue",
+		"APP_IMAGE=example_com-app:20261113-100000 docker compose --env-file shared/.env --profile blue up -d --force-recreate app-blue",
 		"exec -T app-blue sh -c 'php artisan config:cache'",
 		"--profile sidecars up -d",
 	} {
@@ -129,7 +129,7 @@ func TestLifecycle(t *testing.T) {
 		t.Fatalf("SSL: tls calls %+v", e.proxy.tls)
 	}
 
-	e.host.psOutput = `{"Service":"app-green","Name":"example-com-app-green-1","State":"running","Status":"Up 2 minutes"}` + "\n"
+	e.host.psOutput = `{"Service":"app-green","Name":"example_com-app-green-1","State":"running","Status":"Up 2 minutes"}` + "\n"
 	report, err := deploy.Status(ctx, e.deps(""), s)
 	if err != nil || !report.Green.Healthy || report.Blue.Running || !report.State.SSLEnabled {
 		t.Fatalf("Status = %+v, %v", report, err)
@@ -154,6 +154,7 @@ func TestLifecycle(t *testing.T) {
 func TestDeploy_PromptsUnlessForced(t *testing.T) {
 	s := scaffoldSite(t, "spa")
 	e := newEnv()
+	initSite(t, e, s)
 	e.host.serveHealth(t, http.StatusOK)
 
 	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{})
@@ -175,6 +176,7 @@ func TestDeploy_FileTransfer(t *testing.T) {
 	s := scaffoldSite(t, "spa")
 	s.Config.TransferMode = "file"
 	e := newEnv()
+	initSite(t, e, s)
 	e.host.serveHealth(t, http.StatusOK)
 	if err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
 		t.Fatal(err)
@@ -188,6 +190,7 @@ func TestDeploy_PlatformMismatch(t *testing.T) {
 	s := scaffoldSite(t, "spa")
 	s.Config.Platform = "linux/amd64"
 	e := newEnv()
+	initSite(t, e, s)
 	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
 	if err == nil || !strings.Contains(ui.Hint(err), "DEPLOY_PLATFORM=auto") {
 		t.Fatalf("Deploy = %v, want a platform mismatch with a hint", err)
@@ -220,6 +223,7 @@ func TestDeploy_RefusesEnvFilesInBuildContext(t *testing.T) {
 func TestDeploy_LostLockStopsBeforeCutover(t *testing.T) {
 	s := scaffoldSite(t, "spa")
 	e := newEnv()
+	initSite(t, e, s)
 	e.host.serveHealth(t, http.StatusOK)
 	e.host.lockLost = true
 	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})

@@ -21,7 +21,7 @@ func TestDestroyDeployCleanup(t *testing.T) {
 	st.SSLEnabled = true
 	mustSaveState(t, e.host, s, st)
 	e.proxy.siteExists, e.proxy.certExists, e.proxy.active = true, true, true
-	e.host.imagesOut = "app-example-com-app:v1\n"
+	e.host.imagesOut = "app_example_com-app:v1\n"
 
 	err := deploy.Cleanup(ctx, e.deps(domain), s, deploy.CleanupOptions{})
 	if err == nil || !strings.Contains(err.Error(), "is active, not destroyed") || !strings.Contains(ui.Hint(err), "destroy") {
@@ -59,7 +59,7 @@ func TestDestroyDeployCleanup(t *testing.T) {
 	if err := deploy.Destroy(ctx, e.deps(""), s, deploy.DestroyOptions{Force: true}); err != nil {
 		t.Fatalf("second Destroy: %v", err)
 	}
-	e.host.imagesOut = "app-example-com-app:leftover\n"
+	e.host.imagesOut = "app_example_com-app:leftover\n"
 	if err := deploy.Cleanup(ctx, e.deps(domain), s, deploy.CleanupOptions{}); err == nil || !strings.Contains(err.Error(), "image(s) still exist") {
 		t.Fatalf("cleanup with a leftover image = %v", err)
 	}
@@ -73,7 +73,7 @@ func TestDestroyDeployCleanup(t *testing.T) {
 	if e.proxy.certExists || len(e.proxy.deletedCerts) != 1 {
 		t.Fatalf("cleanup kept the certificate: %v", e.proxy.deletedCerts)
 	}
-	if sudo := strings.Join(e.host.sudoCmds, "\n"); !strings.Contains(sudo, "rm -rf '/opt/deployments/app-example-com'") {
+	if sudo := strings.Join(e.host.sudoCmds, "\n"); !strings.Contains(sudo, "rm -rf '/opt/deployments/app_example_com'") {
 		t.Fatalf("cleanup did not delete the site directory:\n%s", sudo)
 	}
 }
@@ -81,8 +81,8 @@ func TestDestroyDeployCleanup(t *testing.T) {
 func TestCleanup_RefusesUnsafePaths(t *testing.T) {
 	e := newEnv()
 	for _, tc := range []struct{ deployPath, name string }{
-		{"/", "example-com"},
-		{"relative", "example-com"},
+		{"/", "example_com"},
+		{"relative", "example_com"},
 		{"/opt", ".."},
 		{"/opt", "a/b"},
 		{"/", "x"},

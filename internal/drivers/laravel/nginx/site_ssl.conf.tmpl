@@ -66,7 +66,7 @@ server {
         proxy_set_header X-Forwarded-Port $server_port;
 
         proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $conn_upgrade_{{.UnderscoreDomain}};
+        proxy_set_header Connection $local_deploy_connection_upgrade;
         proxy_cache_bypass $http_upgrade;
 
         proxy_buffering off;

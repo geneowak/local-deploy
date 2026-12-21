@@ -47,7 +47,7 @@ func TestHostPaths_AddsSQLiteBindMounts(t *testing.T) {
 
 func TestPreparePaths_NeverRecursive(t *testing.T) {
 	rec := &sudoRecorder{}
-	cfg := &config.Config{DeployPath: "/opt/deployments", SanitizedDomain: "example-com", ContainerUID: 1337, ContainerGID: 1000}
+	cfg := &config.Config{DeployPath: "/opt/deployments", SanitizedDomain: "example_com", ContainerUID: 1337, ContainerGID: 1000}
 	paths := []driver.Path{
 		{Rel: "data/storage/logs", Kind: driver.Dir, Mode: 0o775},
 		{Rel: "data/db/app.sqlite", Kind: driver.File, Mode: 0o664},
@@ -57,10 +57,10 @@ func TestPreparePaths_NeverRecursive(t *testing.T) {
 	}
 	script := strings.Join(rec.sudo, "\n")
 	for _, want := range []string{
-		"mkdir -p '/opt/deployments/example-com/data/storage/logs'",
-		"chown -h 1337:1000 '/opt/deployments/example-com/data/storage/logs' && chmod 0775",
-		"mkdir -p '/opt/deployments/example-com/data/db' && touch '/opt/deployments/example-com/data/db/app.sqlite'",
-		"chmod 0664 '/opt/deployments/example-com/data/db/app.sqlite'",
+		"mkdir -p '/opt/deployments/example_com/data/storage/logs'",
+		"chown -h 1337:1000 '/opt/deployments/example_com/data/storage/logs' && chmod 0775",
+		"mkdir -p '/opt/deployments/example_com/data/db' && touch '/opt/deployments/example_com/data/db/app.sqlite'",
+		"chmod 0664 '/opt/deployments/example_com/data/db/app.sqlite'",
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("script lacks %q:\n%s", want, script)

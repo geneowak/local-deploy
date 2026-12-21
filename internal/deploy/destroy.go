@@ -34,12 +34,9 @@ func Destroy(ctx context.Context, d Deps, s Site, opts DestroyOptions) error {
 	defer held.Release()
 
 	siteDir := s.dir()
-	st, err := LoadState(ctx, h, siteDir)
+	st, err := loadSite(ctx, h, s)
 	if err != nil {
 		return err
-	}
-	if st == nil {
-		return fmt.Errorf("%s is not deployed on %s", cfg.Domain, cfg.Host)
 	}
 
 	con.Stepf("Removing the containers of %s (volumes are kept)", cfg.Domain)
@@ -68,7 +65,7 @@ func Destroy(ctx context.Context, d Deps, s Site, opts DestroyOptions) error {
 	}
 
 	st.Status = StatusDestroyed
-	st.ActiveSlot, st.ActiveImage, st.PreviousSlot, st.PreviousImage = "", "", "", ""
+	st.ActiveSlot, st.ActiveImage, st.PreviousSlot, st.PreviousImage, st.Sidecars = "", "", "", "", nil
 	if err := SaveState(ctx, h, siteDir, st); err != nil {
 		return err
 	}

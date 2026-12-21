@@ -46,16 +46,16 @@ func TestAllocatePorts(t *testing.T) {
 		Status:          deploy.StatusActive,
 		Domain:          "peer.com",
 		DomainAliases:   []string{"www.peer.com"},
-		SanitizedDomain: "peer-com",
+		SanitizedDomain: "peer_com",
+		DeployUser:      "deploy",
 		BluePort:        8080,
 		GreenPort:       8081,
 	}
-	if err := deploy.SaveState(t.Context(), h, "/opt/deployments/peer-com", peer); err != nil {
+	if err := deploy.SaveState(t.Context(), h, "/opt/deployments/peer_com", peer); err != nil {
 		t.Fatal(err)
 	}
-	h.files["/opt/deployments/broken/state.json"] = "{" // ignored, never blocking
 	h.ssOutput = "127.0.0.1:8082\n0.0.0.0:80\n[::]:22\n"
-	base := config.Config{Host: "203.0.113.10", Domain: "mine.com", SanitizedDomain: "mine-com", WebServer: "nginx", DeployPath: "/opt/deployments"}
+	base := config.Config{Host: "203.0.113.10", User: "deploy", Domain: "mine.com", SanitizedDomain: "mine_com", WebServer: "nginx", DeployPath: "/opt/deployments"}
 
 	tests := []struct {
 		name              string
@@ -71,6 +71,7 @@ func TestAllocatePorts(t *testing.T) {
 		{name: "explicit port with a listener", edit: func(c *config.Config) { c.BluePort, c.GreenPort = 8082, 9001 }, wantErr: "in use by another process"},
 		{name: "alias of a peer", edit: func(c *config.Config) { c.DomainAliases = []string{"www.peer.com"} }, wantErr: "www.peer.com is already used"},
 		{name: "other web server", edit: func(c *config.Config) { c.WebServer = "caddy" }, wantErr: "web server conflict"},
+		{name: "second deploy user", edit: func(c *config.Config) { c.User = "ops" }, wantErr: "one deploy user per host"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -89,6 +90,36 @@ func TestAllocatePorts(t *testing.T) {
 				t.Fatalf("AllocatePorts = %d, %d, %v; want %d, %d", blue, green, err, tt.wantBlue, tt.wantGrn)
 			}
 		})
+	}
+}
+
+// A peer whose state cannot be read must block allocation: skipping it would hand out its
+// ports and domains again (M-13).
+func TestAllocatePorts_UnreadablePeer(t *testing.T) {
+	h := newFakeHost()
+	h.files["/opt/deployments/broken_com/state.json"] = "{"
+	cfg := config.Config{Domain: "mine.com", SanitizedDomain: "mine_com", WebServer: "nginx", DeployPath: "/opt/deployments"}
+	_, _, err := deploy.AllocatePorts(t.Context(), h, &cfg, nil)
+	if err == nil || !strings.Contains(err.Error(), "/opt/deployments/broken_com/state.json") {
+		t.Fatalf("AllocatePorts with a corrupt peer = %v", err)
+	}
+	// The site's own state is excluded by directory, whatever it contains.
+	h.files["/opt/deployments/broken_com/state.json"] = `{"schema_version":1,"domain":"mine.com"}`
+	h.files["/opt/deployments/mine_com/state.json"] = "{"
+	if _, _, err := deploy.AllocatePorts(t.Context(), h, &cfg, nil); err == nil || !strings.Contains(err.Error(), "mine.com is already used") {
+		t.Fatalf("a peer claiming our domain = %v", err)
+	}
+}
+
+func TestLoadState_SchemaVersion(t *testing.T) {
+	h := newFakeHost()
+	h.files["/opt/deployments/x/state.json"] = `{"schema_version":2}`
+	if _, err := deploy.LoadState(t.Context(), h, "/opt/deployments/x"); err == nil || !strings.Contains(err.Error(), "schema version 2") {
+		t.Fatalf("LoadState of a newer schema = %v", err)
+	}
+	h.files["/opt/deployments/x/state.json"] = `{"domain":"x.com"}` // before schema versions
+	if _, err := deploy.LoadState(t.Context(), h, "/opt/deployments/x"); err == nil {
+		t.Fatal("state without a schema version was accepted")
 	}
 }
 

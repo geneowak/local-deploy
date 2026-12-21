@@ -1,0 +1,115 @@
+package deploy_test
+
+import (
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/geneowak/local-deploy/internal/deploy"
+	"github.com/geneowak/local-deploy/internal/ui"
+)
+
+// Q-17: deploy needs init, and says so before building anything.
+func TestDeploy_RequiresInit(t *testing.T) {
+	s := scaffoldSite(t, "spa")
+	e := newEnv()
+	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
+	if err == nil || !strings.Contains(err.Error(), "not set up") || !strings.Contains(ui.Hint(err), "init") {
+		t.Fatalf("Deploy before init = %v (hint %q)", err, ui.Hint(err))
+	}
+	if len(e.docker.builds) != 0 {
+		t.Fatal("deploy built an image for a site that is not set up")
+	}
+}
+
+// H-08: commands refuse a site set up for another driver; init switches it after asking.
+func TestAppTypeMismatch(t *testing.T) {
+	s := scaffoldSite(t, "spa")
+	e := newEnv()
+	st := activeState(s)
+	st.AppType = "laravel"
+	mustSaveState(t, e.host, s, st)
+
+	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
+	if err == nil || !strings.Contains(err.Error(), "set up as a laravel app") || !strings.Contains(ui.Hint(err), "init") {
+		t.Fatalf("Deploy = %v (hint %q)", err, ui.Hint(err))
+	}
+	if _, err := deploy.Status(t.Context(), e.deps(""), s); err == nil {
+		t.Fatal("Status accepted a site of another driver")
+	}
+
+	// init asks before switching; without a terminal it refuses.
+	if err := deploy.Init(t.Context(), e.deps(""), s, deploy.InitOptions{}); !errors.Is(err, ui.ErrNotInteractive) {
+		t.Fatalf("Init without confirmation = %v", err)
+	}
+	// The site-wide confirmation comes first; then the switch is confirmed too.
+	if err := deploy.Init(t.Context(), e.deps("y\ny\n"), s, deploy.InitOptions{}); err != nil {
+		t.Fatalf("confirmed Init: %v", err)
+	}
+	got := mustLoadState(t, e.host, s)
+	if got.AppType != "spa" || got.ActiveImage != st.ActiveImage || got.DeployUser != s.Config.User {
+		t.Fatalf("state after the switch: %+v", got)
+	}
+}
+
+// C-03: a site directory holding another domain's state is never touched.
+func TestForeignStateIsRefused(t *testing.T) {
+	s := scaffoldSite(t, "spa")
+	e := newEnv()
+	st := activeState(s)
+	st.Domain = "other.example.com"
+	st.Status = deploy.StatusDestroyed
+	mustSaveState(t, e.host, s, st)
+
+	for name, run := range map[string]func() error{
+		"init":    func() error { return deploy.Init(t.Context(), e.deps(""), s, deploy.InitOptions{Force: true}) },
+		"deploy":  func() error { return deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}) },
+		"destroy": func() error { return deploy.Destroy(t.Context(), e.deps(""), s, deploy.DestroyOptions{Force: true}) },
+		"cleanup": func() error { return deploy.Cleanup(t.Context(), e.deps(""), s, deploy.CleanupOptions{Force: true}) },
+	} {
+		if err := run(); err == nil || !strings.Contains(err.Error(), "belongs to other.example.com") {
+			t.Errorf("%s = %v, want a refusal", name, err)
+		}
+	}
+	for _, cmd := range e.host.sudoCmds {
+		if strings.Contains(cmd, "rm -rf") {
+			t.Fatalf("cleanup deleted another site's directory: %s", cmd)
+		}
+	}
+}
+
+func TestInit_KeepsLivePorts(t *testing.T) {
+	s := scaffoldSite(t, "spa")
+	e := newEnv()
+	mustSaveState(t, e.host, s, activeState(s))
+	s.Config.BluePort, s.Config.GreenPort = 9000, 9001
+	err := deploy.Init(t.Context(), e.deps(""), s, deploy.InitOptions{Force: true})
+	if err == nil || !strings.Contains(err.Error(), "cannot change") {
+		t.Fatalf("Init changing a live site's ports = %v", err)
+	}
+	s.Config.BluePort, s.Config.GreenPort = 0, 0
+	e.host.serveHealth(t, http.StatusOK)
+	if err := deploy.Init(t.Context(), e.deps(""), s, deploy.InitOptions{Force: true}); err != nil {
+		t.Fatalf("re-running Init: %v", err)
+	}
+	if st := mustLoadState(t, e.host, s); st.Status != deploy.StatusActive || st.ActiveSlot != deploy.Blue {
+		t.Fatalf("re-running init lost the live release: %+v", st)
+	}
+	// The host's DEPLOY_PATH belongs to the local-deploy group, set up before the reconnect.
+	if !strings.Contains(strings.Join(e.host.sudoCmds, "\n"), "chown root:local-deploy '/opt/deployments' && chmod 2775") {
+		t.Fatalf("init did not prepare DEPLOY_PATH:\n%s", strings.Join(e.host.sudoCmds, "\n"))
+	}
+}
+
+func TestCheck_BeforeInit(t *testing.T) {
+	s := scaffoldSite(t, "spa")
+	e := newEnv()
+	e.proxy.active = true
+	if err := deploy.Check(t.Context(), e.deps(""), s, deploy.CheckOptions{}); err != nil {
+		t.Fatalf("Check before init: %v", err)
+	}
+	if !strings.Contains(e.out.String(), "init` would use ports 8080/8081") {
+		t.Fatalf("check output:\n%s", e.out.String())
+	}
+}

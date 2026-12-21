@@ -142,8 +142,7 @@ The templates are Go `text/template` files rendered with `missingkey=error`. The
 | Field | Value |
 | :--- | :--- |
 | `.Domain` | `DEPLOY_DOMAIN`, e.g. `example.com` |
-| `.SanitizedDomain` | the site name, e.g. `example-com`; use it to name the upstream |
-| `.UnderscoreDomain` | `example_com`, for nginx variable names |
+| `.SanitizedDomain` | the site name, e.g. `example_com`; use it to name the upstream |
 | `.DomainAliases` | `DEPLOY_DOMAIN_ALIASES` as a list |
 | `.RedirectAliases` | whether aliases redirect to `.Domain` |
 | `.ServerNames` | the names the app is served on |
@@ -153,6 +152,8 @@ The templates are Go `text/template` files rendered with `missingkey=error`. The
 
 - `upstream.conf.tmpl` defines `upstream {{.SanitizedDomain}}-backend` pointing at `127.0.0.1:{{.ActivePort}}`.
   Deploys rewrite only this file to switch traffic.
+- For WebSockets, set `proxy_set_header Connection $local_deploy_connection_upgrade;`. `init` defines this
+  variable once per host, because nginx rejects a variable defined twice.
 - `site_http.conf.tmpl` is the HTTP server. It must keep the `/.well-known/acme-challenge/` location so
   Certbot can issue certificates.
 - `site_ssl.conf.tmpl` is used once a certificate exists, at `/etc/letsencrypt/live/{{.Domain}}/`.

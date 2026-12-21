@@ -120,11 +120,11 @@ func checkTemplates(t testing.TB, d *driver.Driver) {
 		"no aliases":           {},
 		"redirected aliases":   {Aliases: []string{"www.example.com", "example.net"}, RedirectAliases: true},
 		"served aliases":       {Aliases: []string{"www.example.com"}},
-		"hyphenated site name": {Domain: "my-app.example.com", Name: "my-app-example-com"},
+		"hyphenated site name": {Domain: "my-app.example.com", Name: "my-app_example_com"},
 	}
 	for name, site := range variants {
 		if site.Domain == "" {
-			site.Domain, site.Name = "example.com", "example-com"
+			site.Domain, site.Name = "example.com", "example_com"
 		}
 		site.Port, site.ClientMaxBodySize, site.Templates = 8081, d.Defaults.ClientMaxBodySize, d.Templates
 		for _, tls := range []bool{false, true} {

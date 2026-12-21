@@ -59,8 +59,8 @@ func rollbackSite(t *testing.T, app string, e *env) deploy.Site {
 	st := activeState(s)
 	st.ActiveSlot, st.ActiveImage = deploy.Green, s.Config.SanitizedDomain+"-app:v2"
 	st.PreviousSlot, st.PreviousImage = deploy.Blue, s.Config.SanitizedDomain+"-app:v1"
+	st.Sidecars = []string{"worker"}
 	mustSaveState(t, e.host, s, st)
-	e.host.files[s.Config.AppDeployDir()+"/docker-compose.yml"] = "services:\n  worker:\n    profiles:\n      - sidecars\n"
 	e.proxy.siteExists, e.proxy.active = true, true
 	return s
 }
@@ -91,7 +91,7 @@ func TestRollback_GuardedNeedsTerminalConfirmation(t *testing.T) {
 		t.Fatalf("confirmed rollback: %v", err)
 	}
 	st := mustLoadState(t, e.host, s)
-	if st.ActiveSlot != deploy.Blue || st.ActiveImage != "api-example-com-app:v1" || st.PreviousSlot != deploy.Green {
+	if st.ActiveSlot != deploy.Blue || st.ActiveImage != "api_example_com-app:v1" || st.PreviousSlot != deploy.Green {
 		t.Fatalf("state after rollback: %+v", st)
 	}
 	if len(e.proxy.switched) != 1 || e.proxy.switched[0].Port != 8080 {
@@ -99,7 +99,7 @@ func TestRollback_GuardedNeedsTerminalConfirmation(t *testing.T) {
 	}
 	cmds := e.host.allCmds()
 	for _, want := range []string{
-		"APP_IMAGE=api-example-com-app:v1 docker compose --env-file shared/.env --profile sidecars up -d",
+		"APP_IMAGE=api_example_com-app:v1 docker compose --env-file shared/.env --profile sidecars up -d",
 		"--profile green stop app-green",
 	} {
 		if !strings.Contains(cmds, want) {
@@ -132,7 +132,7 @@ func TestRollback_Refusals(t *testing.T) {
 	if err := deploy.Rollback(t.Context(), e.deps(""), s, deploy.RollbackDecision{}); err == nil {
 		t.Fatal("an unevaluated decision was accepted")
 	}
-	if err := deploy.Rollback(t.Context(), e.deps(""), s, decision); err == nil || !strings.Contains(err.Error(), "no active release") {
+	if err := deploy.Rollback(t.Context(), e.deps(""), s, decision); err == nil || !strings.Contains(err.Error(), "not set up") {
 		t.Fatalf("rollback without state = %v", err)
 	}
 	mustSaveState(t, e.host, s, activeState(s))

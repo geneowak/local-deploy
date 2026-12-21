@@ -1,4 +1,4 @@
-name: example-com
+name: example_com
 services:
   app-blue:
     env_file:

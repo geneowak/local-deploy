@@ -37,7 +37,7 @@ func TestTransform_Golden(t *testing.T) {
 	for name, input := range inputs {
 		t.Run(name, func(t *testing.T) {
 			res, err := compose.Transform(t.Context(), input, compose.TransformOptions{
-				ProjectName:     "example-com",
+				ProjectName:     "example_com",
 				BluePort:        8080,
 				GreenPort:       8081,
 				ContainerPort:   8080,

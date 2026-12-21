@@ -64,7 +64,7 @@ services:
     container_name: hardcoded-name
 `)
 	res, err := compose.Transform(t.Context(), input, compose.TransformOptions{
-		ProjectName:     "spa-example-com",
+		ProjectName:     "spa_example_com",
 		BluePort:        8080,
 		GreenPort:       8081,
 		ContainerPort:   8080,

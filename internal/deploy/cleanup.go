@@ -24,6 +24,11 @@ func Cleanup(ctx context.Context, d Deps, s Site, opts CleanupOptions) error {
 	if err != nil {
 		return err
 	}
+	held, err := lock(ctx, d, s)
+	if err != nil {
+		return err
+	}
+	defer held.Release()
 	if err := checkDestroyed(ctx, d, s); err != nil {
 		return err
 	}
@@ -73,6 +78,10 @@ func checkDestroyed(ctx context.Context, d Deps, s Site) error {
 	}
 	if st == nil {
 		return blocked("no site state in %s", s.dir())
+	}
+	// Never delete a directory that belongs to another domain (C-03).
+	if err := st.belongsTo(s); err != nil {
+		return err
 	}
 	if st.Status != StatusDestroyed {
 		return blocked("%s is %s, not %s", cfg.Domain, st.Status, StatusDestroyed)
