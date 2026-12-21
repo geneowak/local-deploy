@@ -1,0 +1,263 @@
+package remote_test
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// testServer is an in-process SSH server that understands the handful of command shapes
+// the remote package sends. Remote paths are mapped to files in a temporary directory by
+// base name, which is enough for these tests.
+type testServer struct {
+	host, port string
+	hostSigner ssh.Signer
+	clientPEM  []byte // unencrypted client key
+	clientKey  string // path to clientPEM
+	encKey     string // path to the passphrase-protected client key
+	encPass    string
+	nopasswd   bool
+	sudoPass   string
+	dir        string
+
+	mu    sync.Mutex
+	locks map[string]bool
+}
+
+func startServer(t *testing.T) *testServer {
+	t.Helper()
+	_, hostPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostSigner, err := ssh.NewSignerFromKey(hostPriv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPub, clientPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorized, err := ssh.NewPublicKey(clientPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	keyDir := t.TempDir()
+	plain, err := ssh.MarshalPrivateKey(clientPriv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &testServer{
+		hostSigner: hostSigner,
+		clientPEM:  pem.EncodeToMemory(plain),
+		clientKey:  filepath.Join(keyDir, "id_ed25519"),
+		encKey:     filepath.Join(keyDir, "id_ed25519_enc"),
+		encPass:    "key-passphrase-123",
+		sudoPass:   "sudo-secret",
+		dir:        t.TempDir(),
+		locks:      map[string]bool{},
+	}
+	if err := os.WriteFile(s.clientKey, s.clientPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	enc, err := ssh.MarshalPrivateKeyWithPassphrase(clientPriv, "", []byte(s.encPass))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.encKey, pem.EncodeToMemory(enc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &ssh.ServerConfig{
+		PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			if conn.User() == "deploy" && bytes.Equal(key.Marshal(), authorized.Marshal()) {
+				return &ssh.Permissions{}, nil
+			}
+			return nil, errors.New("unauthorized")
+		},
+	}
+	cfg.AddHostKey(hostSigner)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	s.host, s.port, _ = net.SplitHostPort(ln.Addr().String())
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go s.serve(conn, cfg)
+		}
+	}()
+	return s
+}
+
+func (s *testServer) portNum() int {
+	p, _ := strconv.Atoi(s.port)
+	return p
+}
+
+func (s *testServer) serve(raw net.Conn, cfg *ssh.ServerConfig) {
+	conn, chans, reqs, err := ssh.NewServerConn(raw, cfg)
+	if err != nil {
+		_ = raw.Close()
+		return
+	}
+	defer conn.Close()
+	go ssh.DiscardRequests(reqs)
+
+	for newCh := range chans {
+		switch newCh.ChannelType() {
+		case "session":
+			ch, requests, err := newCh.Accept()
+			if err == nil {
+				go s.session(ch, requests)
+			}
+		case "direct-tcpip":
+			var req struct {
+				DestHost string
+				DestPort uint32
+				OrigHost string
+				OrigPort uint32
+			}
+			if err := ssh.Unmarshal(newCh.ExtraData(), &req); err != nil {
+				_ = newCh.Reject(ssh.Prohibited, "bad payload")
+				continue
+			}
+			target, err := net.DialTimeout("tcp", net.JoinHostPort(req.DestHost, strconv.Itoa(int(req.DestPort))), 3*time.Second)
+			if err != nil {
+				_ = newCh.Reject(ssh.ConnectionFailed, err.Error())
+				continue
+			}
+			ch, requests, err := newCh.Accept()
+			if err != nil {
+				_ = target.Close()
+				continue
+			}
+			go ssh.DiscardRequests(requests)
+			go func() {
+				defer ch.Close()
+				defer target.Close()
+				done := make(chan struct{}, 2)
+				go func() { _, _ = io.Copy(target, ch); done <- struct{}{} }()
+				go func() { _, _ = io.Copy(ch, target); done <- struct{}{} }()
+				<-done
+			}()
+		default:
+			_ = newCh.Reject(ssh.UnknownChannelType, "unsupported")
+		}
+	}
+}
+
+func (s *testServer) session(ch ssh.Channel, requests <-chan *ssh.Request) {
+	defer ch.Close()
+	for req := range requests {
+		if req.Type != "exec" {
+			if req.WantReply {
+				_ = req.Reply(true, nil)
+			}
+			continue
+		}
+		var payload struct{ Command string }
+		if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
+			_ = req.Reply(false, nil)
+			return
+		}
+		if req.WantReply {
+			_ = req.Reply(true, nil)
+		}
+		code := s.exec(ch, payload.Command)
+		_, _ = ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{uint32(code)}))
+		return
+	}
+}
+
+func (s *testServer) exec(ch ssh.Channel, cmd string) int {
+	switch {
+	case cmd == "uname -m":
+		_, _ = io.WriteString(ch, "aarch64\n")
+		return 0
+	case cmd == "sudo -n true":
+		if s.nopasswd {
+			return 0
+		}
+		_, _ = io.WriteString(ch.Stderr(), "sudo: a password is required\n")
+		return 1
+	case strings.HasPrefix(cmd, "sudo -n -- "):
+		_, _ = io.WriteString(ch, "NOPASSWD:"+strings.TrimPrefix(cmd, "sudo -n -- "))
+		return 0
+	case cmd == "sudo -S -k -p '' true", strings.HasPrefix(cmd, "sudo -S -p '' -- "):
+		pw, _ := io.ReadAll(ch)
+		if strings.TrimSpace(string(pw)) != s.sudoPass {
+			_, _ = io.WriteString(ch.Stderr(), "sudo: incorrect password\n")
+			return 1
+		}
+		_, _ = io.WriteString(ch, "SUDO:"+strings.TrimPrefix(cmd, "sudo -S -p '' -- "))
+		return 0
+	case strings.Contains(cmd, "exec flock -n "):
+		s.mu.Lock()
+		if s.locks[cmd] {
+			s.mu.Unlock()
+			_, _ = io.WriteString(ch.Stderr(), "flock: busy\n")
+			return 1
+		}
+		s.locks[cmd] = true
+		s.mu.Unlock()
+		_, _ = io.WriteString(ch, "ACQUIRED\n")
+		_, _ = io.Copy(io.Discard, ch)
+		s.mu.Lock()
+		delete(s.locks, cmd)
+		s.mu.Unlock()
+		return 0
+	case strings.HasPrefix(cmd, "if [ -f "): // ReadFile
+		data, err := os.ReadFile(s.local(firstQuoted(cmd)))
+		if err != nil {
+			return 44
+		}
+		_, _ = ch.Write(data)
+		return 0
+	case strings.Contains(cmd, "mktemp"): // WriteFile
+		data, _ := io.ReadAll(ch)
+		if err := os.WriteFile(s.local(lastQuoted(cmd)), data, 0o600); err != nil {
+			return 1
+		}
+		return 0
+	default:
+		_, _ = io.WriteString(ch.Stderr(), "unknown command: "+cmd+"\n")
+		return 127
+	}
+}
+
+func (s *testServer) local(remotePath string) string {
+	return filepath.Join(s.dir, filepath.Base(remotePath))
+}
+
+func firstQuoted(cmd string) string {
+	start := strings.IndexByte(cmd, '\'')
+	end := strings.IndexByte(cmd[start+1:], '\'')
+	return cmd[start+1 : start+1+end]
+}
+
+func lastQuoted(cmd string) string {
+	end := strings.LastIndexByte(cmd, '\'')
+	start := strings.LastIndexByte(cmd[:end], '\'')
+	return cmd[start+1 : end]
+}
