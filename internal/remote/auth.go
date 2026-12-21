@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,8 @@ import (
 //  4. DefaultKeyFiles (default ~/.ssh/id_ed25519 and ~/.ssh/id_rsa).
 //
 // Encrypted keys are decrypted with Passphrase, or PassphrasePrompt when Passphrase is empty.
+// Without a Passphrase, an encrypted Key or KeyFile that the agent holds is used through the
+// agent instead, so no passphrase is asked for.
 type KeyAuth struct {
 	Key              []byte
 	KeyFile          string
@@ -35,17 +38,13 @@ type KeyAuth struct {
 func (a KeyAuth) methods() ([]ssh.AuthMethod, io.Closer, error) {
 	switch {
 	case len(a.Key) > 0:
-		signer, err := a.parse(a.Key, "DEPLOY_SSH_KEY")
-		if err != nil {
-			return nil, nil, err
-		}
-		return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil, nil
+		return a.single(a.Key, "DEPLOY_SSH_KEY")
 	case a.KeyFile != "":
-		signer, err := a.parseFile(a.KeyFile)
+		pemBytes, err := os.ReadFile(a.KeyFile)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, fmt.Errorf("read ssh key: %w", err)
 		}
-		return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil, nil
+		return a.single(pemBytes, a.KeyFile)
 	}
 
 	if signers, conn := a.agentSigners(); len(signers) > 0 {
@@ -73,6 +72,35 @@ func (a KeyAuth) methods() ([]ssh.AuthMethod, io.Closer, error) {
 		return nil, nil, errors.New("no ssh key found: set DEPLOY_SSH_KEY_FILE, DEPLOY_SSH_KEY, or start ssh-agent")
 	}
 	return []ssh.AuthMethod{ssh.PublicKeys(signers...)}, nil, nil
+}
+
+// single returns the auth method for one configured key.
+func (a KeyAuth) single(pemBytes []byte, name string) ([]ssh.AuthMethod, io.Closer, error) {
+	_, err := ssh.ParsePrivateKey(pemBytes)
+	if missing, ok := errors.AsType[*ssh.PassphraseMissingError](err); ok && missing.PublicKey != nil && len(a.Passphrase) == 0 {
+		if signer, conn := a.agentSigner(missing.PublicKey); signer != nil {
+			return []ssh.AuthMethod{ssh.PublicKeys(signer)}, conn, nil
+		}
+	}
+	signer, err := a.parse(pemBytes, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	return []ssh.AuthMethod{ssh.PublicKeys(signer)}, nil, nil
+}
+
+// agentSigner returns the agent's signer for pub and the agent connection, or nil.
+func (a KeyAuth) agentSigner(pub ssh.PublicKey) (ssh.Signer, io.Closer) {
+	signers, conn := a.agentSigners()
+	for _, s := range signers {
+		if bytes.Equal(s.PublicKey().Marshal(), pub.Marshal()) {
+			return s, conn
+		}
+	}
+	if conn != nil {
+		_ = conn.Close()
+	}
+	return nil, nil
 }
 
 func (a KeyAuth) agentSigners() ([]ssh.Signer, io.Closer) {

@@ -58,10 +58,17 @@ func (Secret) GoString() string { return `config.Secret("[redacted]")` }
 
 // Config is the validated DEPLOY_* configuration for one environment.
 type Config struct {
-	App    string // driver name, e.g. "laravel"
-	Host   string
-	Port   int // SSH port
-	User   string
+	App  string // driver name, e.g. "laravel"
+	Host string // as written: an address or a ~/.ssh/config alias
+	Port int    // SSH port
+	User string
+	// portSet records that DEPLOY_PORT was given, so ~/.ssh/config does not override it.
+	portSet bool
+
+	// Filled in from ~/.ssh/config by Load; they only affect how to connect.
+	HostName string    // the address to dial, if not Host
+	Jump     *JumpHost // a bastion to connect through, or nil
+
 	Domain string
 	// SanitizedDomain names the site's directory and Compose project.
 	SanitizedDomain string
@@ -109,6 +116,13 @@ type Config struct {
 	TransferMode    string // "stream" or "file"
 }
 
+// JumpHost is a bastion host, from ProxyJump in ~/.ssh/config.
+type JumpHost struct {
+	Host string
+	Port int
+	User string
+}
+
 // Options control how an env file is turned into a Config.
 type Options struct {
 	// Defaults returns the fallbacks of the DEPLOY_APP driver, which the file names; an
@@ -120,6 +134,9 @@ type Options struct {
 	// LookupEnv reads the process environment, which is consulted only for credential keys.
 	// Nil means os.LookupEnv.
 	LookupEnv func(key string) (string, bool)
+	// SSHConfigFile is the ssh client configuration Load reads for DEPLOY_HOST, normally
+	// ~/.ssh/config; "" skips it. Parse ignores it.
+	SSHConfigFile string
 }
 
 // Parse builds a validated Config from parsed env-file values and returns the remaining
@@ -195,6 +212,7 @@ func Parse(values map[string]string, opts Options) (*Config, map[string]string, 
 		}
 	}
 
+	cfg.portSet = set["DEPLOY_PORT"]
 	cfg.SanitizedDomain = SanitizeDomain(cfg.Domain)
 	if err := cfg.validate(); err != nil {
 		return nil, nil, err

@@ -36,9 +36,22 @@ type testServer struct {
 	helper     string // protocol the installed helper prints; "" means none installed
 	dir        string
 
-	mu    sync.Mutex
-	locks map[string]ssh.Channel
-	cmds  []string // every command line received
+	mu      sync.Mutex
+	locks   map[string]ssh.Channel
+	cmds    []string        // every command line received
+	trusted []ssh.PublicKey // client keys accepted besides the server's own
+}
+
+// trust makes s accept other's client key too.
+func (s *testServer) trust(t *testing.T, other *testServer) {
+	t.Helper()
+	signer, err := ssh.ParsePrivateKey(other.clientPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.trusted = append(s.trusted, signer.PublicKey())
 }
 
 // commands returns every command line the server received.
@@ -95,8 +108,15 @@ func startServer(t *testing.T) *testServer {
 
 	cfg := &ssh.ServerConfig{
 		PublicKeyCallback: func(conn ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
-			if conn.User() == "deploy" && bytes.Equal(key.Marshal(), authorized.Marshal()) {
-				return &ssh.Permissions{}, nil
+			if conn.User() != "deploy" {
+				return nil, errors.New("unauthorized")
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			for _, k := range append([]ssh.PublicKey{authorized}, s.trusted...) {
+				if bytes.Equal(key.Marshal(), k.Marshal()) {
+					return &ssh.Permissions{}, nil
+				}
 			}
 			return nil, errors.New("unauthorized")
 		},

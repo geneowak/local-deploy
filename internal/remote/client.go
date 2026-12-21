@@ -8,6 +8,7 @@ package remote
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -39,6 +40,11 @@ type Options struct {
 	Auth     KeyAuth
 	HostKeys *HostKeys // required; see KnownHosts and PinnedHostKeys
 
+	// Jump, if set, is a bastion host the connection goes through, like one ssh
+	// ProxyJump hop. It is authenticated with the same Auth and checked with the same
+	// HostKeys as the host.
+	Jump *Jump
+
 	// SudoPassword supplies the sudo password when passwordless sudo is not configured.
 	// It is called at most once per Client. Nil means "no password available".
 	SudoPassword func() (string, error)
@@ -46,6 +52,13 @@ type Options struct {
 	// Privilege selects how Privileged runs helper actions: PrivilegeAuto (the default),
 	// PrivilegeHelper or PrivilegeSudo.
 	Privilege string
+}
+
+// Jump is a bastion host. Port defaults to 22 and User to Options.User.
+type Jump struct {
+	Host string
+	Port int
+	User string
 }
 
 // Client is an SSH connection to the deployment host. It is safe for concurrent use.
@@ -59,6 +72,7 @@ type Client struct {
 
 	mu        sync.RWMutex
 	conn      *ssh.Client
+	jump      *ssh.Client // the bastion conn goes through, or nil
 	agentConn io.Closer
 }
 
@@ -102,32 +116,26 @@ func (c *Client) Reconnect(ctx context.Context) error {
 	}
 
 	addr := net.JoinHostPort(c.opts.Host, strconv.Itoa(c.opts.Port))
-	dialer := net.Dialer{Timeout: c.opts.Timeout}
-	raw, err := dialer.DialContext(ctx, "tcp", addr)
+	var jump *ssh.Client
+	if j := c.opts.Jump; j != nil {
+		jumpAddr := net.JoinHostPort(j.Host, strconv.Itoa(cmp.Or(j.Port, defaultPort)))
+		if jump, err = c.connect(ctx, jumpAddr, cmp.Or(j.User, c.opts.User), methods, nil); err != nil {
+			closeAgent()
+			return fmt.Errorf("jump host: %w", err)
+		}
+	}
+	conn, err := c.connect(ctx, addr, c.opts.User, methods, jump)
 	if err != nil {
+		if jump != nil {
+			_ = jump.Close()
+		}
 		closeAgent()
-		return fmt.Errorf("dial ssh %s: %w", addr, err)
+		return err
 	}
-	cfg := &ssh.ClientConfig{
-		User:              c.opts.User,
-		Auth:              methods,
-		HostKeyCallback:   c.opts.HostKeys.callback(),
-		HostKeyAlgorithms: c.opts.HostKeys.algorithms(addr, raw.RemoteAddr()),
-		Timeout:           c.opts.Timeout,
-	}
-	sshConn, chans, reqs, err := ssh.NewClientConn(raw, addr, cfg)
-	if err != nil {
-		_ = raw.Close()
-		closeAgent()
-		return fmt.Errorf("ssh handshake with %s: %w", addr, err)
-	}
-
-	conn := ssh.NewClient(sshConn, chans, reqs)
-	go keepAlive(conn, keepAliveInterval)
 
 	c.mu.Lock()
-	oldConn, oldAgent := c.conn, c.agentConn
-	c.conn, c.agentConn = conn, agentConn
+	oldConn, oldJump, oldAgent := c.conn, c.jump, c.agentConn
+	c.conn, c.jump, c.agentConn = conn, jump, agentConn
 	c.mu.Unlock()
 	// `init` installs the helper and then reconnects: decide the mode again.
 	c.privMu.Lock()
@@ -137,10 +145,43 @@ func (c *Client) Reconnect(ctx context.Context) error {
 	if oldConn != nil {
 		_ = oldConn.Close()
 	}
+	if oldJump != nil {
+		_ = oldJump.Close()
+	}
 	if oldAgent != nil {
 		_ = oldAgent.Close()
 	}
 	return nil
+}
+
+// connect dials addr, directly or through the jump host, and logs in as user.
+func (c *Client) connect(ctx context.Context, addr, user string, methods []ssh.AuthMethod, through *ssh.Client) (*ssh.Client, error) {
+	var raw net.Conn
+	var err error
+	if through != nil {
+		raw, err = through.DialContext(ctx, "tcp", addr)
+	} else {
+		dialer := net.Dialer{Timeout: c.opts.Timeout}
+		raw, err = dialer.DialContext(ctx, "tcp", addr)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("dial ssh %s: %w", addr, err)
+	}
+	cfg := &ssh.ClientConfig{
+		User:              user,
+		Auth:              methods,
+		HostKeyCallback:   c.opts.HostKeys.callback(),
+		HostKeyAlgorithms: c.opts.HostKeys.algorithms(addr, raw.RemoteAddr()),
+		Timeout:           c.opts.Timeout,
+	}
+	sshConn, chans, reqs, err := ssh.NewClientConn(raw, addr, cfg)
+	if err != nil {
+		_ = raw.Close()
+		return nil, fmt.Errorf("ssh handshake with %s: %w", addr, err)
+	}
+	conn := ssh.NewClient(sshConn, chans, reqs)
+	go keepAlive(conn, keepAliveInterval)
+	return conn, nil
 }
 
 // keepAlive sends a keepalive request every interval until the connection closes. If the
@@ -187,13 +228,16 @@ func (c *Client) Close() error {
 	c.sudo.clear()
 
 	c.mu.Lock()
-	conn, agentConn := c.conn, c.agentConn
-	c.conn, c.agentConn = nil, nil
+	conn, jump, agentConn := c.conn, c.jump, c.agentConn
+	c.conn, c.jump, c.agentConn = nil, nil, nil
 	c.mu.Unlock()
 
 	var errs []error
 	if conn != nil {
 		errs = append(errs, conn.Close())
+	}
+	if jump != nil {
+		errs = append(errs, jump.Close())
 	}
 	if agentConn != nil {
 		errs = append(errs, agentConn.Close())

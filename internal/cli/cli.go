@@ -39,6 +39,9 @@ type App struct {
 	Err       io.Writer // progress, prompts and warnings
 	Dir       string    // project directory; empty means the working directory
 	LookupEnv func(key string) (string, bool)
+	// SSHConfigFile is the ssh client configuration read for DEPLOY_HOST, normally
+	// ~/.ssh/config; empty skips it.
+	SSHConfigFile string
 
 	// Connect opens the connection to the host in cfg, asking p for secrets it needs.
 	Connect func(ctx context.Context, cfg *config.Config, p *ui.Prompter) (Conn, error)
@@ -49,16 +52,21 @@ type App struct {
 
 // New returns an App using the process's streams, SSH, the local docker CLI and nginx.
 func New() *App {
+	var sshConfig string
+	if home, err := os.UserHomeDir(); err == nil {
+		sshConfig = filepath.Join(home, ".ssh", "config")
+	}
 	return &App{
-		In:        os.Stdin,
-		Terminal:  ui.IsTerminal(os.Stdin),
-		Out:       os.Stdout,
-		Err:       os.Stderr,
-		LookupEnv: os.LookupEnv,
-		Connect:   dialSSH,
-		Docker:    docker.CLI{},
-		Proxy:     func(h deploy.Host) proxy.Proxy { return proxy.NewNginx(h) },
-		Now:       time.Now,
+		SSHConfigFile: sshConfig,
+		In:            os.Stdin,
+		Terminal:      ui.IsTerminal(os.Stdin),
+		Out:           os.Stdout,
+		Err:           os.Stderr,
+		LookupEnv:     os.LookupEnv,
+		Connect:       dialSSH,
+		Docker:        docker.CLI{},
+		Proxy:         func(h deploy.Host) proxy.Proxy { return proxy.NewNginx(h) },
+		Now:           time.Now,
 	}
 }
 
@@ -107,7 +115,9 @@ func (inv *invocation) site(ctx context.Context, overrides map[string]string) (d
 	if err != nil {
 		return deploy.Site{}, usageError{err}
 	}
-	f, err := config.Load(ctx, file, config.Options{Defaults: driverDefaults, Overrides: overrides, LookupEnv: inv.LookupEnv})
+	f, err := config.Load(ctx, file, config.Options{
+		Defaults: driverDefaults, Overrides: overrides, LookupEnv: inv.LookupEnv, SSHConfigFile: inv.SSHConfigFile,
+	})
 	switch {
 	case errors.Is(err, config.ErrEnvFileTracked):
 		return deploy.Site{}, usageError{ui.WithHint(err, fmt.Sprintf("run `git rm --cached %s`, commit, and rotate every secret the file held", filepath.Base(file)))}

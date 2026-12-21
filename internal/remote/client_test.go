@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/geneowak/local-deploy/internal/remote"
 )
@@ -138,7 +139,7 @@ func TestKeyAuth_EncryptedKeyNeedsPassphrase(t *testing.T) {
 
 	_, err = remote.Dial(t.Context(), remote.Options{
 		Host: s.host, Port: s.portNum(), User: "deploy",
-		Auth:     remote.KeyAuth{Key: enc},
+		Auth:     remote.KeyAuth{Key: enc, AgentSocket: "/nonexistent"},
 		HostKeys: pinned(t, s),
 	})
 	if err == nil || !strings.Contains(err.Error(), "DEPLOY_SSH_KEY_PASSPHRASE") {
@@ -285,5 +286,83 @@ func TestDialTCPAndClose(t *testing.T) {
 func TestQuote(t *testing.T) {
 	if got := remote.Quote("it's"); got != `'it'\''s'` {
 		t.Fatalf("Quote = %q", got)
+	}
+}
+
+// An encrypted key that ssh-agent holds is used through the agent, without a passphrase.
+func TestKeyAuth_EncryptedKeyFromAgent(t *testing.T) {
+	s := startServer(t)
+	raw, err := ssh.ParseRawPrivateKey(s.clientPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyring := agent.NewKeyring()
+	if err := keyring.Add(agent.AddedKey{PrivateKey: raw}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp("", "ag") // short: unix socket paths are limited to ~100 bytes
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "a.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _ = agent.ServeAgent(keyring, conn) }()
+		}
+	}()
+
+	_, err = remote.Dial(t.Context(), remote.Options{
+		Host: s.host, Port: s.portNum(), User: "deploy",
+		Auth: remote.KeyAuth{KeyFile: s.encKey, AgentSocket: sock, PassphrasePrompt: func(string) ([]byte, error) {
+			return nil, errors.New("asked for the passphrase of a key in the agent")
+		}},
+		HostKeys: pinned(t, s),
+	})
+	if err != nil {
+		t.Fatalf("Dial with the encrypted key in the agent: %v", err)
+	}
+}
+
+func pinLine(s *testServer) string {
+	return fmt.Sprintf("[%s]:%s %s", s.host, s.port, ssh.MarshalAuthorizedKey(s.hostSigner.PublicKey()))
+}
+
+func TestJumpHost(t *testing.T) {
+	jump, target := startServer(t), startServer(t)
+	jump.trust(t, target) // the same key logs in to both, as with one deploy key
+	both, err := remote.PinnedHostKeys([]byte(pinLine(jump) + pinLine(target)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := dial(t, target, remote.Options{HostKeys: both, Jump: &remote.Jump{Host: jump.host, Port: jump.portNum()}})
+	if out, err := c.Run(t.Context(), "uname -m"); err != nil || strings.TrimSpace(out) == "" {
+		t.Fatalf("Run through the jump host = %q, %v", out, err)
+	}
+	if strings.Contains(jump.commands(), "uname") || !strings.Contains(target.commands(), "uname") {
+		t.Fatalf("the command ran on the wrong host: jump %q, target %q", jump.commands(), target.commands())
+	}
+	if err := c.Reconnect(t.Context()); err != nil {
+		t.Fatalf("Reconnect through the jump host: %v", err)
+	}
+
+	// The jump host's key is checked like the target's.
+	_, err = remote.Dial(t.Context(), remote.Options{
+		Host: target.host, Port: target.portNum(), User: "deploy",
+		Auth:     remote.KeyAuth{KeyFile: target.clientKey, AgentSocket: "/nonexistent"},
+		HostKeys: pinned(t, target),
+		Jump:     &remote.Jump{Host: jump.host, Port: jump.portNum()},
+	})
+	if err == nil || !strings.Contains(err.Error(), "jump host") {
+		t.Fatalf("Dial with an unpinned jump host = %v", err)
 	}
 }

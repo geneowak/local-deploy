@@ -75,8 +75,9 @@ func Environments(projectDir string) ([]string, error) {
 	return envs, nil
 }
 
-// Load reads and validates the env file at path. It refuses files that git tracks or would
-// pick up (they expose server details and credentials), and *.example templates.
+// Load reads and validates the env file at path, then applies opts.SSHConfigFile. It
+// refuses files that git tracks or would pick up (they expose server details and
+// credentials), and *.example templates.
 func Load(ctx context.Context, path string, opts Options) (*File, error) {
 	if strings.HasSuffix(path, ".example") {
 		return nil, fmt.Errorf("%s is the committed template with placeholders: copy it to %sproduction (or another environment) and edit that",
@@ -99,6 +100,13 @@ func Load(ctx context.Context, path string, opts Options) (*File, error) {
 	}
 
 	f := &File{Path: path, Config: cfg, AppEnv: appEnv}
+	warning, err := applySSHConfig(cfg, opts.SSHConfigFile)
+	if err != nil {
+		return nil, err
+	}
+	if warning != "" {
+		f.Warnings = append(f.Warnings, warning)
+	}
 	if info.Mode().Perm()&0o077 != 0 {
 		if held := secretsIn(values); len(held) > 0 {
 			f.Warnings = append(f.Warnings, fmt.Sprintf("%s holds %s but other users can read it; run: chmod 600 %s",

@@ -11,16 +11,16 @@ and what a deploy does step by step.
 
 | Package | Responsibility |
 | :--- | :--- |
-| `main` | Sets up signal handling, calls `cli.Execute`, prints `error:` and `hint:` lines and picks the exit code. |
-| `internal/cli` | Cobra wiring only. Parses flags, loads the config, connects over SSH, builds `deploy.Deps` and calls one `deploy` function per command. |
+| `main` | Sets up signal handling and exits with the code `cli.App.Main` returns. |
+| `internal/cli` | Cobra wiring. Parses flags, loads the config, enforces the CI rules, connects over SSH, builds `deploy.Deps` and calls one `deploy` function per command. Prints `error:` and `hint:` lines and maps error kinds (`deploy.ErrPreflight`, …) to exit codes. |
 | `internal/deploy` | The engine: `Init`, `Check`, `Deploy`, `Status`, `Logs`, `Rollback`, `SSL`, `Destroy`, `Cleanup`. Talks to the server only through the `Host`, `Proxy` and `Docker` interfaces. |
-| `internal/config` | Env-file parsing (isolated from the process env), the table of `DEPLOY_*` settings, env-file safety checks, and the merge into the server's `shared/.env`. |
+| `internal/config` | Env-file parsing (isolated from the process env), the table of `DEPLOY_*` settings, env-file safety checks, the `~/.ssh/config` entry for `DEPLOY_HOST`, and the merge into the server's `shared/.env`. |
 | `internal/driver` | The driver API: a `Driver` is data (defaults, rollback policy, build-arg prefixes, paths, templates, scaffold) plus a few pure hooks. Standard library only. |
 | `internal/driver/drivertest` | The conformance suite every driver passes. |
 | `internal/drivers` | `Builtin`, the list of compiled-in drivers, and one package per driver. |
 | `internal/compose` | Validates the project's `docker-compose.deploy.yml` and turns it into the server-side file with `app-blue` and `app-green`. Bytes in, bytes out. |
 | `internal/proxy` | The `Proxy` seam and its nginx implementation: renders templates, hands the site files to the helper, switches the upstream, runs Certbot. |
-| `internal/remote` | The SSH client: key and agent auth, host-key checking, sudo over stdin, the privileged helper's transport (`Privileged`), file read/write, the site lock, the host platform. |
+| `internal/remote` | The SSH client: key and agent auth, an optional jump host, host-key checking, sudo over stdin, the privileged helper's transport (`Privileged`), file read/write, the site lock, the host platform. |
 | `internal/helper` | `helper.sh`, the embedded shell script that performs every root action of a deploy (nginx files, `data/` paths, certificate info), with its argument validation. |
 | `internal/docker` | The local Docker CLI: daemon check, build, image export, and the build-context guard that keeps env files out of images. |
 | `internal/setup` | Writes a driver's scaffold into a project and adds the `.gitignore` rules for env files. |

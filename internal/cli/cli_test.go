@@ -368,3 +368,33 @@ func TestNoTerminalNeverPrompts(t *testing.T) {
 		t.Fatalf("deploy without a terminal = %v (hint %q)", err, ui.Hint(err))
 	}
 }
+
+// The resolved address reaches the connection, and DEPLOY_HOST stays as written.
+func TestSSHConfigReachesConnect(t *testing.T) {
+	dir := project(t, "spa", "production")
+	file := filepath.Join(dir, ".env.deploy.production")
+	data, _ := os.ReadFile(file)
+	lines := strings.Split(string(data), "\n")
+	for i, l := range lines {
+		switch {
+		case strings.HasPrefix(l, "DEPLOY_HOST="):
+			lines[i] = "DEPLOY_HOST=prod"
+		case strings.HasPrefix(l, "DEPLOY_PORT="):
+			lines[i] = ""
+		}
+	}
+	if err := os.WriteFile(file, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ta := newTestApp(t, dir, "", nil)
+	ta.SSHConfigFile = filepath.Join(t.TempDir(), "ssh_config")
+	if err := os.WriteFile(ta.SSHConfigFile, []byte("Host prod\n  HostName 203.0.113.5\n  Port 2222\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ta.Run(t.Context(), []string{"status"}); err != nil {
+		t.Fatal(err)
+	}
+	if c := ta.connected[0]; c.Host != "prod" || c.HostName != "203.0.113.5" || c.Port != 2222 {
+		t.Fatalf("connected with host %q, hostname %q, port %d", c.Host, c.HostName, c.Port)
+	}
+}

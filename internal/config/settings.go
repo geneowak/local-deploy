@@ -35,11 +35,11 @@ var settings = []setting{
 	// Target.
 	{Key: "DEPLOY_APP", Required: true, Doc: "App driver: `laravel`, `spa`, `go` or `generic` (see `local-deploy drivers`)",
 		set: func(c *Config, v string) error { c.App = strings.ToLower(v); return nil }},
-	{Key: "DEPLOY_HOST", Required: true, Doc: "Server IP address or hostname",
+	{Key: "DEPLOY_HOST", Required: true, Doc: "Server IP address, hostname, or a `Host` alias from `~/.ssh/config`",
 		set: func(c *Config, v string) error { c.Host = v; return nil }},
 	{Key: "DEPLOY_USER", Required: true, Env: true, Doc: "SSH login user; also the sudo user",
 		set: func(c *Config, v string) error { c.User = v; return nil }},
-	{Key: "DEPLOY_PORT", Default: "22", Doc: "SSH port",
+	{Key: "DEPLOY_PORT", Default: "22", DefaultDoc: "`Port` from `~/.ssh/config`, else `22`", Doc: "SSH port",
 		set: intSetting(1, 65535, func(c *Config, n int) { c.Port = n })},
 	{Key: "DEPLOY_DOMAIN", Required: true, Doc: "Primary public domain, e.g. `example.com`",
 		set: func(c *Config, v string) error { c.Domain = strings.ToLower(v); return nil }},

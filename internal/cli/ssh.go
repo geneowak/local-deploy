@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -50,10 +51,15 @@ func dialSSH(ctx context.Context, cfg *config.Config, p *ui.Prompter) (Conn, err
 	if err != nil {
 		return nil, err
 	}
+	var jump *remote.Jump
+	if j := cfg.Jump; j != nil {
+		jump = &remote.Jump{Host: j.Host, Port: j.Port, User: j.User}
+	}
 	c, err := remote.Dial(ctx, remote.Options{
-		Host: cfg.Host,
+		Host: cmp.Or(cfg.HostName, cfg.Host),
 		Port: cfg.Port,
 		User: cfg.User,
+		Jump: jump,
 		Auth: remote.KeyAuth{
 			Key:        []byte(cfg.SSHKey),
 			KeyFile:    cfg.SSHKeyFile,

@@ -96,7 +96,8 @@ has the details.
 **Your machine** (or a CI runner):
 
 - Docker with BuildKit (Docker Desktop, OrbStack, Colima or Docker Engine).
-- SSH key access to the server: `ssh-agent`, `~/.ssh/id_ed25519`, `~/.ssh/id_rsa`, or `DEPLOY_SSH_KEY_FILE`.
+- SSH key access to the server: `ssh-agent`, `~/.ssh/id_ed25519`, `~/.ssh/id_rsa`, an `IdentityFile` in
+  `~/.ssh/config`, or `DEPLOY_SSH_KEY_FILE` (see [Connecting over SSH](#connecting-over-ssh)).
   Password logins are not supported.
 - Go 1.27+, only to build `local-deploy` from source.
 
@@ -262,9 +263,9 @@ Keep one gitignored file per environment in the project root:
 | Key | Default | Description |
 | :--- | :--- | :--- |
 | `DEPLOY_APP` | **required** | App driver: `laravel`, `spa`, `go` or `generic` (see `local-deploy drivers`) |
-| `DEPLOY_HOST` | **required** | Server IP address or hostname |
+| `DEPLOY_HOST` | **required** | Server IP address, hostname, or a `Host` alias from `~/.ssh/config` |
 | `DEPLOY_USER` | **required** | SSH login user; also the sudo user ¹ |
-| `DEPLOY_PORT` | `22` | SSH port |
+| `DEPLOY_PORT` | `Port` from `~/.ssh/config`, else `22` | SSH port |
 | `DEPLOY_DOMAIN` | **required** | Primary public domain, e.g. `example.com` |
 | `DEPLOY_DOMAIN_ALIASES` | — | Comma-separated extra domains (e.g. `www.example.com`), included in the certificate |
 | `DEPLOY_REDIRECT_ALIASES` | `true` | `true` redirects aliases to `DEPLOY_DOMAIN` (301); `false` serves the app on them |
@@ -322,6 +323,30 @@ Keep one gitignored file per environment in the project root:
 - **Build-time variables are public.** Keys selected as build args (`VITE_*` and similar frontend
   prefixes, or `DEPLOY_BUILD_ARGS`) are compiled into browser bundles and stored in the image history.
   Never put secrets in them. Each one needs an `ARG` in the Dockerfile, or the deploy stops.
+
+### Connecting over SSH
+
+local-deploy has its own SSH client; it does not run `ssh`. It logs in with a key, chosen in this order:
+
+1. `DEPLOY_SSH_KEY` (the key itself) or `DEPLOY_SSH_KEY_FILE`;
+2. the first existing `IdentityFile` for the host in `~/.ssh/config`;
+3. the keys in `ssh-agent`;
+4. `~/.ssh/id_ed25519` and `~/.ssh/id_rsa`.
+
+An encrypted key file whose key `ssh-agent` holds is used through the agent. Otherwise
+`DEPLOY_SSH_KEY_PASSPHRASE` or a prompt unlocks it.
+
+`DEPLOY_HOST` may be a `Host` alias from `~/.ssh/config`. local-deploy then uses its `HostName`,
+`Port` and `IdentityFile`, and one `ProxyJump` hop (a bastion), unless a `DEPLOY_*` setting says
+otherwise. Notes:
+- `DEPLOY_USER` is required and wins over the entry's `User`. The bastion logs in as the user its
+  `ProxyJump` names, else the `User` of its own entry, else `DEPLOY_USER`, with the same key.
+- `ProxyCommand` and several `ProxyJump` hops are refused rather than ignored.
+- If local-deploy cannot parse the file, it warns and uses only the `DEPLOY_*` settings. That
+  happens with `Match` blocks other than `Match host` and `Match all`.
+- Host keys are checked against `~/.ssh/known_hosts`, by `HostName`, as `ssh` does. A host seen for
+  the first time is shown with its fingerprint and needs your confirmation. With
+  `DEPLOY_SSH_KNOWN_HOSTS`, only the pinned keys are accepted, which must then include the bastion's.
 
 ### Platform
 
