@@ -3,6 +3,7 @@ package drivertest
 import (
 	"fmt"
 	"io/fs"
+	"maps"
 	"runtime"
 	"strings"
 	"testing"
@@ -115,9 +116,7 @@ func TestChecks_ReportBrokenDrivers(t *testing.T) {
 
 func replace(m fstest.MapFS, name, content string) fstest.MapFS {
 	out := fstest.MapFS{}
-	for k, v := range m {
-		out[k] = v
-	}
+	maps.Copy(out, m)
 	out[name] = &fstest.MapFile{Data: []byte(content)}
 	return out
 }

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io/fs"
 	"maps"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -51,7 +50,7 @@ func TestBuildArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{"VITE_API_URL": "https://api.example.com", "VITE_PRIVATE_TOKEN": "x", "SENTRY_RELEASE": "1.2", "COMMIT_SHA": "abc123"}
-	if !reflect.DeepEqual(args, want) {
+	if !maps.Equal(args, want) {
 		t.Fatalf("BuildArgs = %v, want %v", args, want)
 	}
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "VITE_PRIVATE_TOKEN") {

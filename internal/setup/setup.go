@@ -1,3 +1,6 @@
+// Package setup copies a driver's scaffold (Dockerfile, .dockerignore, compose file and
+// .env.deploy.example) into a project, and adds the .gitignore rules that keep env files
+// out of git. It refuses to replace existing files unless asked to.
 package setup
 
 import (

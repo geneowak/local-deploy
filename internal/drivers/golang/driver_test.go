@@ -1,8 +1,8 @@
 package golang_test
 
 import (
+	"maps"
 	"os/exec"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -21,14 +21,14 @@ func TestBuildArgs_VersionAndCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{"VERSION": "dev", "COMMIT_SHA": "unknown", "BUILD_FLAVOR": "lite"}
-	if !reflect.DeepEqual(args, want) {
+	if !maps.Equal(args, want) {
 		t.Fatalf("BuildArgs = %v, want %v", args, want)
 	}
 
 	env := map[string]string{"VERSION": "1.4.0", "COMMIT_SHA": "deadbee", "BUILD_TIME": "2026-01-02T03:04:05Z"}
 	args, _, _ = golang.Driver.BuildArgs(t.Context(), t.TempDir(), env, nil, dockerfile)
 	want = map[string]string{"VERSION": "1.4.0", "COMMIT_SHA": "deadbee", "BUILD_TIME": "2026-01-02T03:04:05Z"}
-	if !reflect.DeepEqual(args, want) {
+	if !maps.Equal(args, want) {
 		t.Fatalf("BuildArgs from env = %v, want %v", args, want)
 	}
 

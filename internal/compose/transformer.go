@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -88,7 +88,7 @@ func Transform(ctx context.Context, userComposeYAML []byte, opts TransformOption
 			serviceNames = append(serviceNames, name)
 		}
 	}
-	sort.Strings(serviceNames)
+	slices.Sort(serviceNames)
 
 	for _, name := range serviceNames {
 		svc := deepCopyMap(rawServices[name].(map[string]any))

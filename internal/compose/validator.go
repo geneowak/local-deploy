@@ -1,12 +1,18 @@
+// Package compose validates a project's docker-compose.deploy.yml and turns it into the
+// file that runs on the server: the app service becomes app-blue and app-green on
+// loopback ports, services using image: ${APP_IMAGE} become sidecars, and every other
+// service is a backing service. It rejects settings that would break zero-downtime
+// releases or expose ports publicly. It works on bytes only and never runs docker.
 package compose
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/loader"
@@ -96,9 +102,7 @@ func ValidateBytes(ctx context.Context, data []byte, opts ValidationOptions) (In
 	}
 
 	env := make(types.Mapping, len(opts.AppEnv)+1)
-	for k, v := range opts.AppEnv {
-		env[k] = v
-	}
+	maps.Copy(env, opts.AppEnv)
 	env["APP_IMAGE"] = appImageSentinel
 
 	projectName := strings.TrimSpace(opts.ProjectName)
@@ -141,7 +145,7 @@ func ValidateBytes(ctx context.Context, data []byte, opts ValidationOptions) (In
 	for name := range proj.Services {
 		serviceNames = append(serviceNames, name)
 	}
-	sort.Strings(serviceNames)
+	slices.Sort(serviceNames)
 
 	for _, name := range serviceNames {
 		svc := proj.Services[name]
@@ -180,7 +184,7 @@ func ValidateBytes(ctx context.Context, data []byte, opts ValidationOptions) (In
 		}
 	}
 
-	sort.Strings(bindPaths)
+	slices.Sort(bindPaths)
 	return Inspection{
 		BackingServices: backing,
 		SidecarServices: sidecars,
@@ -204,7 +208,7 @@ func checkServicePortsSafe(serviceName string, ports []types.ServicePortConfig) 
 			pub = "<random>"
 		}
 		return fmt.Errorf(
-			"unsafe public port binding on service %q (%s:%s->%d): publishing container ports without 127.0.0.1 bypasses UFW on Linux; remove `ports:` to use internal Docker networking, bind to \"127.0.0.1:%s:%d\", or pass --allow-public-ports if intentional",
+			"unsafe public port binding on service %q (%s:%s->%d) bypasses the firewall: bind to 127.0.0.1:%s:%d, remove ports: and use the compose network, or pass --allow-public-ports",
 			serviceName, shownIP, pub, p.Target, p.Published, p.Target,
 		)
 	}

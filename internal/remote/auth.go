@@ -108,8 +108,7 @@ func (a KeyAuth) parse(pemBytes []byte, name string) (ssh.Signer, error) {
 	if err == nil {
 		return signer, nil
 	}
-	var missing *ssh.PassphraseMissingError
-	if !errors.As(err, &missing) {
+	if _, ok := errors.AsType[*ssh.PassphraseMissingError](err); !ok {
 		return nil, fmt.Errorf("parse ssh key %s: %w", name, err)
 	}
 

@@ -155,11 +155,12 @@ func (n *Nginx) SwitchUpstream(ctx context.Context, site Site) error {
 
 // EnableTLS runs certbot for the domain and its aliases, then applies the HTTPS site file.
 func (n *Nginx) EnableTLS(ctx context.Context, site Site, email string) error {
-	cmd := "certbot certonly --nginx --non-interactive --agree-tos --keep-until-expiring --expand --email " + quote(email)
+	var cmd strings.Builder
+	cmd.WriteString("certbot certonly --nginx --non-interactive --agree-tos --keep-until-expiring --expand --email " + quote(email))
 	for _, d := range append([]string{site.Domain}, site.Aliases...) {
-		cmd += " -d " + quote(d)
+		cmd.WriteString(" -d " + quote(d))
 	}
-	if _, err := n.host.RunSudo(ctx, cmd); err != nil {
+	if _, err := n.host.RunSudo(ctx, cmd.String()); err != nil {
 		return fmt.Errorf("obtain a Let's Encrypt certificate with certbot: %w", err)
 	}
 	site.TLS = true

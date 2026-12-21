@@ -3,9 +3,11 @@ package config
 import (
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -86,7 +88,7 @@ func TestParse_DefaultsAndDriverFallbacks(t *testing.T) {
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("Parse defaults:\n got %+v\nwant %+v", cfg, want)
 	}
-	if !reflect.DeepEqual(appEnv, map[string]string{"APP_KEY": "base64:secret="}) {
+	if !maps.Equal(appEnv, map[string]string{"APP_KEY": "base64:secret="}) {
 		t.Fatalf("appEnv = %v", appEnv)
 	}
 	if cfg.AppDeployDir() != "/opt/deployments/example-com" {
@@ -331,7 +333,7 @@ func TestSecret_IsRedacted(t *testing.T) {
 	if string(cfg.SudoPassword) != "hunter2" {
 		t.Fatal("string conversion must return the real value")
 	}
-	if got := SecretKeys(); !reflect.DeepEqual(got, []string{"DEPLOY_SSH_KEY", "DEPLOY_SSH_KEY_PASSPHRASE", "DEPLOY_SUDO_PASSWORD"}) {
+	if got := SecretKeys(); !slices.Equal(got, []string{"DEPLOY_SSH_KEY", "DEPLOY_SSH_KEY_PASSPHRASE", "DEPLOY_SUDO_PASSWORD"}) {
 		t.Fatalf("SecretKeys = %v", got)
 	}
 }

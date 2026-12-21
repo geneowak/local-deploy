@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -250,10 +251,8 @@ func (c *Config) validate() error {
 	if !domainRegex.MatchString(c.Domain) {
 		return fmt.Errorf("invalid DEPLOY_DOMAIN %q: use a bare domain name without scheme or path", c.Domain)
 	}
-	for _, alias := range c.DomainAliases {
-		if alias == c.Domain {
-			return fmt.Errorf("DEPLOY_DOMAIN_ALIASES repeats DEPLOY_DOMAIN %q", c.Domain)
-		}
+	if slices.Contains(c.DomainAliases, c.Domain) {
+		return fmt.Errorf("DEPLOY_DOMAIN_ALIASES repeats DEPLOY_DOMAIN %q", c.Domain)
 	}
 	if (c.BluePort == 0) != (c.GreenPort == 0) {
 		return errors.New("set both DEPLOY_BLUE_PORT and DEPLOY_GREEN_PORT, or neither for automatic allocation")
@@ -301,10 +300,8 @@ func ValidatePlatform(platform string) error {
 	if len(parts) < 2 || len(parts) > 3 || parts[0] != "linux" {
 		return fmt.Errorf("platform %q: use auto or a Linux platform such as linux/amd64 or linux/arm64", p)
 	}
-	for _, part := range parts {
-		if part == "" {
-			return fmt.Errorf("platform %q has an empty segment", p)
-		}
+	if slices.Contains(parts, "") {
+		return fmt.Errorf("platform %q has an empty segment", p)
 	}
 	return nil
 }

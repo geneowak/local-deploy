@@ -1,7 +1,8 @@
 package config
 
 import (
-	"reflect"
+	"maps"
+	"slices"
 	"testing"
 )
 
@@ -112,16 +113,16 @@ func TestMergeServerEnv_NeverDeletesAndAppliesHook(t *testing.T) {
 	}
 
 	wantAdded := []string{"APP_PREVIOUS_KEYS", "NEW_FEATURE_FLAG"}
-	if !reflect.DeepEqual(res.Added, wantAdded) {
+	if !slices.Equal(res.Added, wantAdded) {
 		t.Fatalf("Added = %v, want %v", res.Added, wantAdded)
 	}
-	if !reflect.DeepEqual(res.Updated, []string{"APP_KEY"}) {
+	if !slices.Equal(res.Updated, []string{"APP_KEY"}) {
 		t.Fatalf("Updated = %v, want [APP_KEY]", res.Updated)
 	}
-	if !reflect.DeepEqual(res.Retained, []string{"SERVER_ONLY_API_KEY"}) {
+	if !slices.Equal(res.Retained, []string{"SERVER_ONLY_API_KEY"}) {
 		t.Fatalf("Retained = %v, want [SERVER_ONLY_API_KEY]", res.Retained)
 	}
-	if !reflect.DeepEqual(res.Unchanged, []string{"UNCHANGED_VAR"}) {
+	if !slices.Equal(res.Unchanged, []string{"UNCHANGED_VAR"}) {
 		t.Fatalf("Unchanged = %v, want [UNCHANGED_VAR]", res.Unchanged)
 	}
 }
@@ -146,7 +147,7 @@ func TestFormatEnvFile_LosslessRoundTrip(t *testing.T) {
 	}
 
 	delete(original, "DEPLOY_STRIP_ME")
-	if !reflect.DeepEqual(reparsed, original) {
+	if !maps.Equal(reparsed, original) {
 		t.Fatalf("round-trip mismatch:\ngot:  %#v\nwant: %#v\nformatted:\n%s", reparsed, original, formatted)
 	}
 }

@@ -1,3 +1,6 @@
+// Package ui is the terminal: styled progress output (Console), questions (Prompter),
+// transfer progress, and errors that carry a hint. Progress and prompts go to stderr so
+// stdout carries only command output.
 package ui
 
 import (

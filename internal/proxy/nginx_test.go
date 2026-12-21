@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -72,9 +73,7 @@ func TestRender_Errors(t *testing.T) {
 
 func withFile(name, content string) fstest.MapFS {
 	m := fstest.MapFS{}
-	for k, v := range templates {
-		m[k] = v
-	}
+	maps.Copy(m, templates)
 	m[name] = &fstest.MapFile{Data: []byte(content)}
 	return m
 }

@@ -1,11 +1,9 @@
 package compose_test
 
 import (
-	"context"
 	"os"
 	"path/filepath"
-	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,7 +37,7 @@ func loadGeneratedProjectWithProfiles(t *testing.T, yamlBytes []byte, profiles [
 			"DB_PASSWORD": "runtime-db-password",
 		},
 	}
-	proj, err := loader.LoadWithContext(context.Background(), details, loader.WithProfiles(profiles), func(o *loader.Options) {
+	proj, err := loader.LoadWithContext(t.Context(), details, loader.WithProfiles(profiles), func(o *loader.Options) {
 		o.SkipConsistencyCheck = true
 	})
 	if err != nil {
@@ -53,7 +51,7 @@ func serviceNamesOf(proj *types.Project) []string {
 	for name := range proj.Services {
 		names = append(names, name)
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	return names
 }
 
@@ -65,7 +63,7 @@ services:
     build: .
     container_name: hardcoded-name
 `)
-	res, err := compose.Transform(context.Background(), input, compose.TransformOptions{
+	res, err := compose.Transform(t.Context(), input, compose.TransformOptions{
 		ProjectName:     "spa-example-com",
 		BluePort:        8080,
 		GreenPort:       8081,
@@ -88,7 +86,7 @@ services:
 	}
 
 	blueProj := loadGeneratedProjectWithProfiles(t, res.YAML, []string{"blue"})
-	if !reflect.DeepEqual(serviceNamesOf(blueProj), []string{"app-blue"}) {
+	if !slices.Equal(serviceNamesOf(blueProj), []string{"app-blue"}) {
 		t.Fatalf("blue profile services = %v, want [app-blue]", serviceNamesOf(blueProj))
 	}
 	bluePort := blueProj.Services["app-blue"].Ports[0]
@@ -97,7 +95,7 @@ services:
 	}
 
 	greenProj := loadGeneratedProjectWithProfiles(t, res.YAML, []string{"green"})
-	if !reflect.DeepEqual(serviceNamesOf(greenProj), []string{"app-green"}) {
+	if !slices.Equal(serviceNamesOf(greenProj), []string{"app-green"}) {
 		t.Fatalf("green profile services = %v, want [app-green]", serviceNamesOf(greenProj))
 	}
 }
@@ -153,7 +151,7 @@ volumes:
   redis_data:
 `)
 
-	res, err := compose.Transform(context.Background(), input, compose.TransformOptions{
+	res, err := compose.Transform(t.Context(), input, compose.TransformOptions{
 		ProjectName:     "find-mass-com",
 		BluePort:        8082,
 		GreenPort:       8083,
@@ -165,14 +163,14 @@ volumes:
 		t.Fatalf("Transform failed: %v", err)
 	}
 
-	if !reflect.DeepEqual(res.BackingServices, []string{"postgres", "redis"}) {
+	if !slices.Equal(res.BackingServices, []string{"postgres", "redis"}) {
 		t.Fatalf("BackingServices = %v", res.BackingServices)
 	}
-	if !reflect.DeepEqual(res.SidecarServices, []string{"horizon", "queue"}) {
+	if !slices.Equal(res.SidecarServices, []string{"horizon", "queue"}) {
 		t.Fatalf("SidecarServices = %v", res.SidecarServices)
 	}
 	wantBinds := []string{"./data/database.sqlite", "./data/storage"}
-	if !reflect.DeepEqual(res.BindMountPaths, wantBinds) {
+	if !slices.Equal(res.BindMountPaths, wantBinds) {
 		t.Fatalf("BindMountPaths = %v, want %v", res.BindMountPaths, wantBinds)
 	}
 
@@ -191,22 +189,22 @@ volumes:
 
 	// Verify profile isolation through official compose-go loader:
 	defaultProj := loadGeneratedProjectWithProfiles(t, res.YAML, nil)
-	if !reflect.DeepEqual(serviceNamesOf(defaultProj), []string{"postgres", "redis"}) {
+	if !slices.Equal(serviceNamesOf(defaultProj), []string{"postgres", "redis"}) {
 		t.Fatalf("default profile = %v, want [postgres redis]", serviceNamesOf(defaultProj))
 	}
 
 	blueProj := loadGeneratedProjectWithProfiles(t, res.YAML, []string{"blue"})
-	if !reflect.DeepEqual(serviceNamesOf(blueProj), []string{"app-blue", "postgres", "redis"}) {
+	if !slices.Equal(serviceNamesOf(blueProj), []string{"app-blue", "postgres", "redis"}) {
 		t.Fatalf("blue profile = %v, want [app-blue postgres redis]", serviceNamesOf(blueProj))
 	}
 
 	sidecarsProj := loadGeneratedProjectWithProfiles(t, res.YAML, []string{"sidecars"})
-	if !reflect.DeepEqual(serviceNamesOf(sidecarsProj), []string{"horizon", "postgres", "queue", "redis"}) {
+	if !slices.Equal(serviceNamesOf(sidecarsProj), []string{"horizon", "postgres", "queue", "redis"}) {
 		t.Fatalf("sidecars profile = %v, want [horizon postgres queue redis]", serviceNamesOf(sidecarsProj))
 	}
 
 	// Deterministic output check: transforming the same input twice yields identical bytes.
-	res2, err := compose.Transform(context.Background(), input, compose.TransformOptions{
+	res2, err := compose.Transform(t.Context(), input, compose.TransformOptions{
 		ProjectName:     "find-mass-com",
 		BluePort:        8082,
 		GreenPort:       8083,
@@ -390,7 +388,7 @@ services:
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := compose.ValidateBytes(context.Background(), []byte(tc.yaml), compose.ValidationOptions{
+			_, err := compose.ValidateBytes(t.Context(), []byte(tc.yaml), compose.ValidationOptions{
 				AllowPublicPorts: tc.allowPublicPorts,
 			})
 			if tc.wantErrSub == "" {
@@ -412,10 +410,10 @@ func TestValidateFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte("services:\n  app:\n    build: .\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := compose.ValidateFile(context.Background(), path, compose.ValidationOptions{ProjectName: "example"}); err != nil {
+	if _, err := compose.ValidateFile(t.Context(), path, compose.ValidationOptions{ProjectName: "example"}); err != nil {
 		t.Fatalf("ValidateFile: %v", err)
 	}
-	if _, err := compose.ValidateFile(context.Background(), path+".missing", compose.ValidationOptions{}); err == nil {
+	if _, err := compose.ValidateFile(t.Context(), path+".missing", compose.ValidationOptions{}); err == nil {
 		t.Fatal("ValidateFile on a missing file succeeded")
 	}
 }
