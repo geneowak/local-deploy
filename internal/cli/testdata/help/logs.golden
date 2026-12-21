@@ -1,0 +1,17 @@
+Show container logs from the server
+
+Usage:
+  local-deploy logs [flags]
+
+Flags:
+      --all              show every service
+  -f, --follow           keep streaming new lines
+  -h, --help             help for logs
+      --service string   compose service to show, such as redis or queue (default: the live slot)
+      --tail int         number of recent lines per container (default 100)
+
+Global Flags:
+  -c, --config string   env file to load instead of .env.deploy.<env>
+  -e, --env string      environment: loads .env.deploy.<env>
+      --no-tty          never prompt; plain output (default when CI=true)
+  -v, --verbose         stream docker build output

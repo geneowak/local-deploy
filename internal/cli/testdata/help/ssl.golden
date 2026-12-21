@@ -1,0 +1,15 @@
+Get a Let's Encrypt certificate and serve the site over HTTPS
+
+Usage:
+  local-deploy ssl [flags]
+
+Flags:
+      --email string   Let's Encrypt account email
+      --force          do not ask for confirmation
+  -h, --help           help for ssl
+
+Global Flags:
+  -c, --config string   env file to load instead of .env.deploy.<env>
+  -e, --env string      environment: loads .env.deploy.<env>
+      --no-tty          never prompt; plain output (default when CI=true)
+  -v, --verbose         stream docker build output

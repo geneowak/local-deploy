@@ -1,0 +1,68 @@
+name: example-com
+services:
+  app-blue:
+    depends_on:
+      - postgres
+      - redis
+    env_file:
+      - ./shared/.env
+    image: ${APP_IMAGE}
+    ports:
+      - 127.0.0.1:8080:8080
+    profiles:
+      - blue
+    restart: unless-stopped
+    stop_grace_period: 30s
+    volumes:
+      - ./data/uploads:/app/uploads
+      - ./data/db/app.sqlite:/app/db.sqlite
+  app-green:
+    depends_on:
+      - postgres
+      - redis
+    env_file:
+      - ./shared/.env
+    image: ${APP_IMAGE}
+    ports:
+      - 127.0.0.1:8081:8080
+    profiles:
+      - green
+    restart: unless-stopped
+    stop_grace_period: 30s
+    volumes:
+      - ./data/uploads:/app/uploads
+      - ./data/db/app.sqlite:/app/db.sqlite
+  postgres:
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    image: postgres:16-alpine
+    restart: unless-stopped
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+  queue:
+    command:
+      - worker
+    depends_on:
+      - redis
+    env_file:
+      - ./shared/.env
+    image: ${APP_IMAGE}
+    profiles:
+      - sidecars
+    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+    ports:
+      - 127.0.0.1:6379:6379
+    restart: unless-stopped
+  scheduler:
+    command:
+      - scheduler
+    env_file:
+      - ./shared/.env
+    image: ${APP_IMAGE}
+    profiles:
+      - sidecars
+    restart: unless-stopped
+volumes:
+  pg_data: null

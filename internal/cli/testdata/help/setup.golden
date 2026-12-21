@@ -1,0 +1,15 @@
+Add a Dockerfile, compose file and .env.deploy.example for an app driver
+
+Usage:
+  local-deploy setup <app> [flags]
+
+Flags:
+      --force        replace existing files (after confirming)
+  -h, --help         help for setup
+      --with-nginx   also copy the nginx templates to .deploy/nginx for editing
+
+Global Flags:
+  -c, --config string   env file to load instead of .env.deploy.<env>
+  -e, --env string      environment: loads .env.deploy.<env>
+      --no-tty          never prompt; plain output (default when CI=true)
+  -v, --verbose         stream docker build output

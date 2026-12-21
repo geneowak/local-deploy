@@ -1,0 +1,15 @@
+Prepare the server: Docker, nginx, Certbot, firewall and the site directory
+
+Usage:
+  local-deploy init [flags]
+
+Flags:
+      --force   do not ask for confirmation
+  -h, --help    help for init
+      --ufw     enable the UFW firewall, allowing SSH, 80 and 443 (--ufw=false to skip) (default true)
+
+Global Flags:
+  -c, --config string   env file to load instead of .env.deploy.<env>
+  -e, --env string      environment: loads .env.deploy.<env>
+      --no-tty          never prompt; plain output (default when CI=true)
+  -v, --verbose         stream docker build output

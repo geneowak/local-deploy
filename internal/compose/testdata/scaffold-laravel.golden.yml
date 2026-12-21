@@ -1,0 +1,41 @@
+name: example-com
+services:
+  app-blue:
+    depends_on:
+      - redis
+    env_file:
+      - ./shared/.env
+    image: ${APP_IMAGE}
+    ports:
+      - 127.0.0.1:8080:8080
+    profiles:
+      - blue
+    restart: unless-stopped
+    stop_grace_period: 30s
+    volumes:
+      - ./data/storage:/var/www/html/storage
+  app-green:
+    depends_on:
+      - redis
+    env_file:
+      - ./shared/.env
+    image: ${APP_IMAGE}
+    ports:
+      - 127.0.0.1:8081:8080
+    profiles:
+      - green
+    restart: unless-stopped
+    stop_grace_period: 30s
+    volumes:
+      - ./data/storage:/var/www/html/storage
+  redis:
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+volumes:
+  redis_data: null

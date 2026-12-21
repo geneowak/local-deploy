@@ -1,0 +1,14 @@
+Show the live release, slot health, containers and certificate
+
+Usage:
+  local-deploy status [flags]
+
+Flags:
+  -h, --help   help for status
+      --json   print the report as JSON
+
+Global Flags:
+  -c, --config string   env file to load instead of .env.deploy.<env>
+  -e, --env string      environment: loads .env.deploy.<env>
+      --no-tty          never prompt; plain output (default when CI=true)
+  -v, --verbose         stream docker build output

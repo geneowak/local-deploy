@@ -1,0 +1,14 @@
+Move traffic back to the previous release, if the app driver allows it
+
+Usage:
+  local-deploy rollback [flags]
+
+Flags:
+      --force   do not ask for confirmation; required for app drivers that guard rollback
+  -h, --help    help for rollback
+
+Global Flags:
+  -c, --config string   env file to load instead of .env.deploy.<env>
+  -e, --env string      environment: loads .env.deploy.<env>
+      --no-tty          never prompt; plain output (default when CI=true)
+  -v, --verbose         stream docker build output

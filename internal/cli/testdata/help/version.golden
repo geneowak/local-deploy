@@ -1,0 +1,13 @@
+Print the version
+
+Usage:
+  local-deploy version [flags]
+
+Flags:
+  -h, --help   help for version
+
+Global Flags:
+  -c, --config string   env file to load instead of .env.deploy.<env>
+  -e, --env string      environment: loads .env.deploy.<env>
+      --no-tty          never prompt; plain output (default when CI=true)
+  -v, --verbose         stream docker build output
