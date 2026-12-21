@@ -154,20 +154,22 @@ func (inv *invocation) ciSetup(c *cobra.Command, rotate bool, opts ciSetupOption
 			}
 		}
 
-		key, err := deploy.InstallCIKey(ctx, d, s, ready.State, rotate)
-		if err != nil {
-			return err
-		}
-		setup.Key = key.PrivateKey
-		report := &ciReport{Provider: setup.Provider, Scope: setup.Scope, Environment: env, Key: &key.Key, Removed: key.Removed}
-		inv.ciReport = report
-
+		// The workflow first: once the key exists, a failure would lose its private half.
+		report := &ciReport{Provider: setup.Provider, Scope: setup.Scope, Environment: env}
 		if opts.writeWorkflow {
 			if report.Workflow, err = inv.writeWorkflow(s, setup, ready); err != nil {
 				return err
 			}
 			d.Console.Successf("Wrote %s", report.Workflow)
 		}
+
+		key, err := deploy.InstallCIKey(ctx, d, s, ready.State, rotate)
+		if err != nil {
+			return err
+		}
+		setup.Key = key.PrivateKey
+		report.Key, report.Removed = &key.Key, key.Removed
+		inv.ciReport = report
 		if opts.apply {
 			if err := inv.applySecrets(ctx, d, setup, opts.force); err != nil {
 				return ui.WithHint(fmt.Errorf("store the secrets: %w", err),
