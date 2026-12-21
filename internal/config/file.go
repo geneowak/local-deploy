@@ -118,6 +118,12 @@ func secretsIn(values map[string]string) []string {
 	return held
 }
 
+// Load refuses env files that could end up in git. The cli turns these into hints.
+var (
+	ErrEnvFileTracked    = errors.New("git tracks it")
+	ErrEnvFileNotIgnored = errors.New("git does not ignore it")
+)
+
 // checkNotCommittable fails if path is tracked by git, or inside a work tree without being
 // ignored. Paths outside a work tree, or machines without git, pass.
 func checkNotCommittable(ctx context.Context, path string) error {
@@ -133,14 +139,12 @@ func checkNotCommittable(ctx context.Context, path string) error {
 		return nil
 	}
 	if err := git("ls-files", "--error-unmatch", "--", name); err == nil {
-		return fmt.Errorf("refusing to use %s: it is tracked by git, so the server details and any credentials in it are in the repository history.\n"+
-			"Run `git rm --cached %s`, commit, and rotate every secret the file held", path, name)
+		return fmt.Errorf("refusing to use %s: %w, so its server details and credentials are in the repository history", path, ErrEnvFileTracked)
 	}
 	err := git("check-ignore", "-q", "--", name)
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-		return fmt.Errorf("refusing to use %s: git does not ignore it, so `git add .` would commit it.\n"+
-			"Add these lines to .gitignore (or run `local-deploy setup`):\n\n    .env.deploy*\n    !.env.deploy.example", path)
+		return fmt.Errorf("refusing to use %s: %w, so `git add .` would commit it", path, ErrEnvFileNotIgnored)
 	}
 	if err != nil {
 		return fmt.Errorf("check whether git ignores %s: %w", path, err)

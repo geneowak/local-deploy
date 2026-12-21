@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
@@ -308,5 +309,32 @@ func TestUnknownDriverInEnvFile(t *testing.T) {
 	err := newTestApp(t, dir, "", nil).Run(t.Context(), []string{"check"})
 	if err == nil || !strings.Contains(err.Error(), `unknown DEPLOY_APP "rails"`) || ui.Hint(err) == "" {
 		t.Fatalf("check = %v (hint %q)", err, ui.Hint(err))
+	}
+}
+
+func TestEnvFileInGitGetsHint(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	dir := project(t, "spa", "production")
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := newTestApp(t, dir, "", nil).Run(t.Context(), []string{"check"})
+	if !errors.Is(err, config.ErrEnvFileNotIgnored) || !strings.Contains(ui.Hint(err), ".gitignore") {
+		t.Fatalf("un-ignored: %v (hint %q)", err, ui.Hint(err))
+	}
+
+	git("add", ".env.deploy.production")
+	err = newTestApp(t, dir, "", nil).Run(t.Context(), []string{"check"})
+	if !errors.Is(err, config.ErrEnvFileTracked) || !strings.Contains(ui.Hint(err), "git rm --cached .env.deploy.production") {
+		t.Fatalf("tracked: %v (hint %q)", err, ui.Hint(err))
 	}
 }

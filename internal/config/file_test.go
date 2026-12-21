@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -130,7 +131,7 @@ func TestLoad_RefusesCommittableFiles(t *testing.T) {
 	path := filepath.Join(dir, ".env.deploy.production")
 	writeFile(t, path, minimalEnvFile, 0o600)
 
-	if _, err := Load(t.Context(), path, Options{LookupEnv: noEnv}); err == nil || !strings.Contains(err.Error(), "git does not ignore it") {
+	if _, err := Load(t.Context(), path, Options{LookupEnv: noEnv}); !errors.Is(err, ErrEnvFileNotIgnored) {
 		t.Fatalf("un-ignored file: %v", err)
 	}
 
@@ -142,7 +143,7 @@ func TestLoad_RefusesCommittableFiles(t *testing.T) {
 	}
 
 	git("add", "-f", ".env.deploy.production")
-	if _, err := Load(t.Context(), path, Options{LookupEnv: noEnv}); err == nil || !strings.Contains(err.Error(), "git rm --cached .env.deploy.production") {
+	if _, err := Load(t.Context(), path, Options{LookupEnv: noEnv}); !errors.Is(err, ErrEnvFileTracked) {
 		t.Fatalf("tracked file: %v", err)
 	}
 

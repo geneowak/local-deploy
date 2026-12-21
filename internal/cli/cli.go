@@ -5,9 +5,11 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -94,7 +96,12 @@ func (inv *invocation) site(ctx context.Context, overrides map[string]string) (d
 		return deploy.Site{}, err
 	}
 	f, err := config.Load(ctx, file, config.Options{Defaults: driverDefaults, Overrides: overrides, LookupEnv: inv.LookupEnv})
-	if err != nil {
+	switch {
+	case errors.Is(err, config.ErrEnvFileTracked):
+		return deploy.Site{}, ui.WithHint(err, fmt.Sprintf("run `git rm --cached %s`, commit, and rotate every secret the file held", filepath.Base(file)))
+	case errors.Is(err, config.ErrEnvFileNotIgnored):
+		return deploy.Site{}, ui.WithHint(err, "add `.env.deploy*` and `!.env.deploy.example` to .gitignore")
+	case err != nil:
 		return deploy.Site{}, err
 	}
 	for _, w := range f.Warnings {
