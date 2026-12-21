@@ -43,9 +43,13 @@ jobs:
       - name: First deploy, as from a laptop
         run: |
           mkdir -p "$SITE" && cd "$SITE"
-          printf '%s\n' 'FROM busybox:1.37' 'ARG APP_VERSION=dev' \
-            'RUN mkdir /www && echo "$APP_VERSION" > /www/index.html' \
-            'EXPOSE 8080' 'CMD ["httpd", "-f", "-p", "8080", "-h", "/www"]' > Dockerfile
+          cat > Dockerfile <<'EOF'
+          FROM busybox:1.37
+          ARG APP_VERSION=dev
+          RUN mkdir /www && echo "$APP_VERSION" > /www/index.html
+          EXPOSE 8080
+          CMD ["httpd", "-f", "-p", "8080", "-h", "/www"]
+          EOF
           printf '%s\n' 'services:' '  app:' '    build: .' > docker-compose.deploy.yml
           echo '.env.deploy*' > .dockerignore
           cat > .env.deploy.production <<EOF
