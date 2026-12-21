@@ -1,5 +1,5 @@
-name: Feature or driver request
-description: Something local-deploy should do, or a framework it should support.
+name: Feature request
+description: Something local-deploy should do. For a new framework, use the driver request.
 labels: [enhancement]
 body:
   - type: textarea
@@ -14,8 +14,7 @@ body:
     attributes:
       label: What you propose
       description: >-
-        The command, setting or behaviour you have in mind. For a new driver: the framework, its
-        runtime image, health path, build args, and whether a rollback is safe after a release.
+        The command, setting or behaviour you have in mind.
     validations:
       required: true
   - type: textarea
@@ -28,4 +27,4 @@ body:
     attributes:
       label: Contributing
       options:
-        - label: I would like to implement this (see CONTRIBUTING.md and docs/writing-a-driver.md).
+        - label: I would like to implement this (see CONTRIBUTING.md).

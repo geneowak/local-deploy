@@ -1,0 +1,56 @@
+name: New driver
+description: Support another framework or app type (DEPLOY_APP).
+labels: [driver]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        A driver is mostly data: defaults, rollback rules, build-arg prefixes, nginx templates
+        and a scaffold. [docs/writing-a-driver.md](https://github.com/geneowak/local-deploy/blob/main/docs/writing-a-driver.md)
+        explains each field; answering these questions settles most of them.
+  - type: input
+    id: framework
+    attributes:
+      label: Framework or app type
+      placeholder: Django 5 with Gunicorn
+    validations:
+      required: true
+  - type: textarea
+    id: runtime
+    attributes:
+      label: Build and runtime images
+      description: The images you would build and run it with, and the non-root user they run as.
+      placeholder: python:3.13-slim to build, the same image to run as 10001:10001 on port 8080
+    validations:
+      required: true
+  - type: input
+    id: health
+    attributes:
+      label: Health path
+      description: A path that answers 200 once the app is ready, without a database round trip if possible.
+      placeholder: /healthz
+    validations:
+      required: true
+  - type: textarea
+    id: release
+    attributes:
+      label: Release command and rollback
+      description: >-
+        A command to run once per release (migrations), if any, and whether the previous release
+        still works after it ran. That decides the rollback rule: allowed, guarded or forbidden.
+      placeholder: python manage.py migrate --noinput; rollback guarded, since migrations may drop columns
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Build args, data and workers
+      description: >-
+        Build-time variables the frontend needs (their prefixes), directories that must outlive
+        releases (uploads, media, SQLite), and worker processes (queues, schedulers).
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to write this driver, with its conformance tests.

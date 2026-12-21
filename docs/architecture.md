@@ -60,7 +60,7 @@ local-deploy deploy -e production
        validate   compose file, Dockerfile ARGs, driver rules, build context (no .env.deploy*)
        confirm    unless --force; refuse when not interactive
        lock       flock on the site directory: one operation per site at a time
-       build      docker build for the server's platform (uname -m), tagged <site>-app:<time>
+       build      docker build for the server's platform (uname -m), tagged <site>-app:<time>-<commit>
        transfer   docker save | ssh docker load, or a resumable file upload
        stage      merge the env into shared/.env.next; write docker-compose.yml.next
                   (the next live file) and docker-compose.release.yml (the same
@@ -115,6 +115,9 @@ Host-wide, `init` installs:
 /etc/sudoers.d/local-deploy-<user>              <user> ALL=(root) NOPASSWD: <the helper>
 ```
 
+[server-layout.md](server-layout.md) lists every path with its owner, mode and the command that
+writes it.
+
 ## Root actions
 
 Commands reach root in two ways. `RunSudo` runs any command with full sudo; only `init`, `ssl` and
@@ -131,6 +134,16 @@ base64 lines on stdin into a root-owned temporary directory; nothing is staged w
 user could change it. `internal/helper` tests the script under `sh` and `dash` with stub commands,
 and `-tags=nginx` runs it as root against a real nginx.
 
+## Outside the Go packages
+
+| Path | What | Checked by |
+| :--- | :--- | :--- |
+| `action.yml` | The GitHub Action: downloads a release, verifies its signature and checksum, runs `local-deploy`. | `integrations_test.go`, `.github/workflows/action-self-test.yml` |
+| `templates/gitlab/deploy.yml` | The GitLab CI template, run in the release image. | `integrations_test.go` |
+| `Dockerfile.release` | The release image: the binary with the Docker CLI, buildx and git. | the self-test's image job |
+| `.goreleaser.yaml`, `.github/workflows/release.yml` | Release archives, checksums, SBOMs, signatures and the multi-arch image, on `v*` tags. The archive and image names are a contract with `action.yml` and the workflows `ci setup` writes. | `goreleaser check`, a snapshot release |
+| `e2e/` | End-to-end tests against a real server in a container (`-tags=e2e`), also run in CI with the runner as the server. | `.github/workflows/ci.yml` |
+
 ## Where to change things
 
 | To… | Look in |
@@ -140,3 +153,4 @@ and `-tags=nginx` runs it as root against a real nginx.
 | add a command | a function plus options struct in `internal/deploy`, and its wiring in `internal/cli/commands.go` |
 | change a `docker compose` command line | `internal/deploy/composecmd.go`, the only place that builds them |
 | support another reverse proxy | a new implementation of `proxy.Proxy` |
+| change release artifacts | `.goreleaser.yaml`, keeping the names `action.yml` downloads; try it with `go run github.com/goreleaser/goreleaser/v2@v2.20.6 release --snapshot --clean --skip=sign,sbom` |
