@@ -80,13 +80,24 @@ func TestLifecycle(t *testing.T) {
 	}
 	cmds := e.host.allCmds()
 	for _, want := range []string{
-		"APP_IMAGE=example_com-app:20261113-100000 docker compose --env-file shared/.env --profile blue up -d --force-recreate app-blue",
+		// Backing services start without recreating running ones.
+		"docker compose -f docker-compose.release.yml --env-file shared/.env.next up -d --no-recreate redis",
+		// The release command runs once in the new image, before the slot starts.
+		"APP_IMAGE=example_com-app:20261113-100000 docker compose -f docker-compose.release.yml --env-file shared/.env.next --profile blue run --rm --no-deps -T app-blue sh -c 'php artisan migrate --force'",
+		"APP_IMAGE=example_com-app:20261113-100000 docker compose -f docker-compose.release.yml --env-file shared/.env.next --profile blue up -d --no-deps --force-recreate app-blue",
 		"exec -T app-blue sh -c 'php artisan config:cache'",
-		"--profile sidecars up -d",
+		// Sidecars follow the live files, written at commit.
+		"APP_IMAGE=example_com-app:20261113-100000 docker compose --env-file shared/.env --profile sidecars up -d",
 	} {
 		if !strings.Contains(cmds, want) {
 			t.Errorf("deploy 1 did not run %q", want)
 		}
+	}
+	if strings.Index(cmds, "run --rm --no-deps") > strings.Index(cmds, "up -d --no-deps --force-recreate app-blue") {
+		t.Error("the release command ran after the new slot started")
+	}
+	if e.host.file(siteDir+"/docker-compose.yml") == "" || e.host.file(siteDir+"/docker-compose.yml.next") != "" || e.host.file(siteDir+"/docker-compose.release.yml") != "" || e.host.file(siteDir+"/shared/.env.next") != "" {
+		t.Error("the commit did not promote the staged files")
 	}
 
 	// Deploy 2 fails its health check: the live release and nginx stay untouched.

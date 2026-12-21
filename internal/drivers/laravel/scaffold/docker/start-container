@@ -1,7 +1,9 @@
 #!/usr/bin/env sh
-# Container entrypoint. With a command (sidecars such as `php artisan queue:work`), it
-# prepares storage and runs that command. Without one, it starts the web server
-# (nginx + PHP-FPM under supervisord) after caching config and running migrations.
+# Container entrypoint. With a command (sidecars such as `php artisan queue:work`, or the
+# release step `php artisan migrate --force`), it prepares storage and runs that command.
+# Without one, it caches config and starts the web server (nginx + PHP-FPM under supervisord).
+# Migrations do not run here: local-deploy runs them once per release, before the new web
+# container starts (DEPLOY_RELEASE_CMD).
 set -eu
 
 # storage/ is bind-mounted from the server's data/storage, which starts out empty.
@@ -28,6 +30,5 @@ fi
 
 php artisan storage:link --force >/dev/null 2>&1 || true
 php artisan optimize
-php artisan migrate --force
 
 exec /usr/bin/supervisord -c /etc/supervisor/conf.d/supervisord.conf

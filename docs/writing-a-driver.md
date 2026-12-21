@@ -88,7 +88,7 @@ What each field means:
 | :--- | :--- |
 | `Name` | The `DEPLOY_APP` value and the `setup <app>` argument. Lower case letters, digits and `-`. |
 | `Description` | One line, shown by `local-deploy drivers`. |
-| `Defaults` | Values used when the env file leaves the matching `DEPLOY_*` setting unset. The UID and GID must match the scaffold Dockerfile's `USER`, and must not be 0. |
+| `Defaults` | Values used when the env file leaves the matching `DEPLOY_*` setting unset. The UID and GID must match the scaffold Dockerfile's `USER`, and must not be 0. `ReleaseCommand` runs once per release before the new slot starts, typically migrations (`DEPLOY_RELEASE_CMD`); do not run migrations in the container's entrypoint, where every slot and sidecar would run them. |
 | `Rollback` | `RollbackAllowed` for stateless apps; `RollbackGuarded` when releases may migrate a database (users opt in with `DEPLOY_DISABLE_ROLLBACK=false` and `--force`); `RollbackForbidden` when going back is never safe. `Reason` is required unless allowed, and is shown when a rollback is blocked. |
 | `BuildArgPrefixes` | Env keys starting with these become `--build-arg`s, for example `VITE_`. Each such key needs an `ARG` in the Dockerfile, or the deploy stops. Build args end up in the image, so never use a prefix that could hold secrets. |
 | `RequiredEnv` | Runtime keys that must be set and non-empty. |

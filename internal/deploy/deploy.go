@@ -23,8 +23,13 @@ type DeployOptions struct {
 	Force            bool // skip the confirmation
 	SetupSSL         bool // run SSL after a successful deploy
 	AllowPublicPorts bool // allow backing services to publish ports beyond 127.0.0.1
+	RecreateBacking  bool // apply changed backing-service configuration (restarts them)
 	Verbose          bool // stream `docker build` output
 }
+
+// ErrFollowUp marks a deploy whose release is live, but some steps after the switch
+// (sidecars, retiring the old slot, HTTPS) failed. The error's hint says how to retry them.
+var ErrFollowUp = errors.New("the release is live, but follow-up steps failed")
 
 // release is one deploy in progress.
 type release struct {
@@ -32,17 +37,23 @@ type release struct {
 	s       Site
 	opts    DeployOptions
 	project project
-	image   string
-	state   *State
-	compose compose.TransformResult
-	slot    Slot // the slot receiving this release
 	lock    Lock
+	state   *State
+	slot    Slot // the slot receiving this release
+	image   string
+
+	compose  compose.TransformResult // the compose file that becomes docker-compose.yml
+	switched bool                    // traffic has moved to slot
 }
 
-// Deploy builds the project's image locally, loads it on the host, starts it in the
-// inactive slot and, once it is healthy, moves traffic to it.
+// Deploy builds the project's image locally, loads it on the host, starts it in the idle
+// slot and, once it is healthy, moves traffic to it.
 //
-// Until traffic moves, a failure removes the new slot and leaves the live release alone.
+// The release writes only staged files until traffic has moved. Then it commits by
+// recording the new slot in state.json, and promotes the staged files to the live ones.
+// A failure before the commit removes the new slot and the staged files, leaving the live
+// release, its files and state.json as they were. After the commit, failures are reported
+// with commands to retry them (ErrFollowUp).
 func Deploy(ctx context.Context, d Deps, s Site, opts DeployOptions) error {
 	con, cfg := d.Console, s.Config
 
@@ -84,16 +95,12 @@ func Deploy(ctx context.Context, d Deps, s Site, opts DeployOptions) error {
 	if err := r.transfer(ctx); err != nil {
 		return err
 	}
-	if err := r.prepare(ctx); err != nil {
-		return err
+	for _, step := range []func(context.Context) error{r.stage, r.startBacking, r.runRelease, r.start, r.cutover, r.commit} {
+		if err := step(ctx); err != nil {
+			return r.abort(ctx, err)
+		}
 	}
-	if err := r.start(ctx); err != nil {
-		return r.abort(ctx, err)
-	}
-	if err := r.cutover(ctx); err != nil {
-		return r.abort(ctx, err)
-	}
-	return r.finalize(ctx)
+	return r.followUp(ctx)
 }
 
 // build builds the image for the host's platform.
@@ -142,20 +149,23 @@ func (r *release) transfer(ctx context.Context) error {
 	return nil
 }
 
-// prepare writes everything the new slot needs: shared/.env, the server-side compose file
-// and the driver's data paths. It also starts backing services.
-func (r *release) prepare(ctx context.Context) error {
+// stage writes the release's env and compose files next to the live ones (see
+// releaseComposeFile), and creates the driver's data paths.
+func (r *release) stage(ctx context.Context) error {
 	con, cfg, h, st := r.d.Console, r.s.Config, r.d.Host, r.state
 	siteDir := r.s.dir()
 	st.ContainerPort = cfg.ContainerPort
 
-	con.Stepf("Updating shared/.env")
-	if err := syncSharedEnv(ctx, h, con, r.s); err != nil {
+	con.Stepf("Staging shared/.env and the compose file")
+	env, err := mergeSharedEnv(ctx, h, con, r.s)
+	if err != nil {
+		return err
+	}
+	if err := h.WriteFile(ctx, path.Join(siteDir, stagedEnvFile), []byte(env), 0o600); err != nil {
 		return err
 	}
 
-	var err error
-	r.compose, err = compose.Transform(ctx, r.project.compose, compose.TransformOptions{
+	opts := compose.TransformOptions{
 		ProjectName:      cfg.SanitizedDomain,
 		BluePort:         st.BluePort,
 		GreenPort:        st.GreenPort,
@@ -163,22 +173,62 @@ func (r *release) prepare(ctx context.Context) error {
 		StopGracePeriod:  cfg.StopGracePeriod,
 		AppEnv:           r.s.AppEnv,
 		AllowPublicPorts: r.opts.AllowPublicPorts,
-	})
+	}
+	if r.compose, err = compose.Transform(ctx, r.project.compose, opts); err != nil {
+		return err
+	}
+	if err := h.WriteFile(ctx, path.Join(siteDir, stagedComposeFile), r.compose.YAML, 0o644); err != nil {
+		return err
+	}
+	opts.EnvFile = "./" + stagedEnvFile
+	run, err := compose.Transform(ctx, r.project.compose, opts)
 	if err != nil {
 		return err
 	}
-	if err := h.WriteFile(ctx, path.Join(siteDir, "docker-compose.yml"), r.compose.YAML, 0o644); err != nil {
+	if err := h.WriteFile(ctx, path.Join(siteDir, releaseComposeFile), run.YAML, 0o644); err != nil {
 		return err
 	}
-	if err := preparePaths(ctx, h, cfg, hostPaths(r.s.Driver, r.compose.BindMountPaths)); err != nil {
-		return err
-	}
+	return preparePaths(ctx, h, cfg, hostPaths(r.s.Driver, r.compose.BindMountPaths))
+}
 
-	if len(r.compose.BackingServices) > 0 {
-		con.Stepf("Starting backing services: %s", strings.Join(r.compose.BackingServices, ", "))
-		if _, err := h.Run(ctx, siteCompose(siteDir, "").String("up", "-d")); err != nil {
-			return fmt.Errorf("start backing services: %w", err)
-		}
+// startBacking creates backing services that do not exist yet. Running ones are left
+// alone, so a release never restarts the database, unless --recreate-backing asks to apply
+// a changed configuration.
+func (r *release) startBacking(ctx context.Context) error {
+	services := r.compose.BackingServices
+	if len(services) == 0 {
+		return nil
+	}
+	args := []string{"up", "-d", "--no-recreate"}
+	if r.opts.RecreateBacking {
+		r.d.Console.Stepf("Starting backing services, recreating changed ones: %s", strings.Join(services, ", "))
+		args = []string{"up", "-d"}
+	} else {
+		r.d.Console.Stepf("Starting backing services that are not running: %s", strings.Join(services, ", "))
+	}
+	if _, err := r.d.Host.Run(ctx, releaseCompose(r.s.dir(), "").String(append(args, services...)...)); err != nil {
+		return fmt.Errorf("start backing services: %w", err)
+	}
+	return nil
+}
+
+// runRelease runs DEPLOY_RELEASE_CMD once, in a one-off container of the new image with the
+// staged env, before the new slot starts (Q-07). It is not undone if a later step fails,
+// so migrations must keep working with the live release (expand, then contract).
+func (r *release) runRelease(ctx context.Context) error {
+	cmd := r.s.Config.ReleaseCmd
+	if cmd == "" {
+		return nil
+	}
+	r.d.Console.Stepf("Running the release command: %s", cmd)
+	run := releaseCompose(r.s.dir(), r.image, string(r.slot)).String("run", "--rm", "--no-deps", "-T", r.slot.Service(), "sh", "-c", cmd)
+	out, err := r.d.Host.Run(ctx, run+" 2>&1")
+	if err != nil {
+		return ui.WithHint(fmt.Errorf("release command failed: %w", err),
+			"nothing switched; fix the command or set DEPLOY_RELEASE_CMD (none disables it)")
+	}
+	if out = strings.TrimSpace(out); out != "" {
+		r.d.Console.Infof("%s", out)
 	}
 	return nil
 }
@@ -187,15 +237,17 @@ func (r *release) prepare(ctx context.Context) error {
 func (r *release) start(ctx context.Context) error {
 	con, cfg, h := r.d.Console, r.s.Config, r.d.Host
 	port := r.state.Port(r.slot)
-	slotCompose := siteCompose(r.s.dir(), r.image, string(r.slot))
+	slotCompose := releaseCompose(r.s.dir(), r.image, string(r.slot))
 
 	con.Stepf("Starting %s on 127.0.0.1:%d", r.slot.Service(), port)
-	if _, err := h.Run(ctx, slotCompose.String("up", "-d", "--force-recreate", r.slot.Service())); err != nil {
+	if _, err := h.Run(ctx, slotCompose.String("up", "-d", "--no-deps", "--force-recreate", r.slot.Service())); err != nil {
 		return fmt.Errorf("start %s: %w", r.slot.Service(), err)
 	}
 
 	con.Stepf("Waiting for http://127.0.0.1:%d%s to answer 200", port, cfg.HealthPath)
-	latency, err := PollHealth(ctx, h.DialTCP, healthOptions(cfg, port))
+	opts := healthOptions(cfg, port)
+	opts.Alive = slotAlive(h, slotCompose, r.slot)
+	latency, err := PollHealth(ctx, h.DialTCP, opts)
 	if err != nil {
 		return err
 	}
@@ -208,6 +260,36 @@ func (r *release) start(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// maxStartRestarts is how often a new slot may restart while it starts up, for example
+// while a database it needs is still starting, before the deploy treats it as crashing.
+const maxStartRestarts = 2
+
+// slotAlive reports an error once the slot's container has stopped or keeps restarting.
+// It reports nothing when the container's state cannot be read; the health timeout
+// still applies then.
+func slotAlive(h Host, c composeCmd, slot Slot) func(context.Context) error {
+	cmd := fmt.Sprintf("id=$(%s) && [ -n \"$id\" ] && docker inspect --format '{{.State.Status}} {{.State.ExitCode}} {{.RestartCount}}' \"$id\"",
+		c.String("ps", "-aq", slot.Service()))
+	return func(ctx context.Context) error {
+		out, err := h.Run(ctx, cmd)
+		if err != nil {
+			return nil
+		}
+		var status string
+		var exitCode, restarts int
+		if _, err := fmt.Sscan(out, &status, &exitCode, &restarts); err != nil {
+			return nil
+		}
+		switch {
+		case status == "exited" || status == "dead":
+			return fmt.Errorf("%s stopped with exit code %d", slot.Service(), exitCode)
+		case restarts > maxStartRestarts:
+			return fmt.Errorf("%s keeps crashing: %d restarts, last exit code %d", slot.Service(), restarts, exitCode)
+		}
+		return nil
+	}
 }
 
 // cutover moves traffic to the new slot. It writes the whole nginx site when the site is
@@ -230,85 +312,145 @@ func (r *release) cutover(ctx context.Context) error {
 	domainsChanged := !slices.Equal(st.DomainAliases, cfg.DomainAliases) || st.RedirectAliases != cfg.RedirectAliases
 	if !status.SiteConfigured || st.Status != StatusActive || domainsChanged {
 		err = r.d.Proxy.ApplySite(ctx, site)
-		st.SSLEnabled = tls
 	} else {
 		err = r.d.Proxy.SwitchUpstream(ctx, site)
 	}
 	if err != nil {
 		return err
 	}
+	r.switched = true
+	st.SSLEnabled = tls
 	con.Successf("Traffic moved to %s (%s)", r.slot, r.image)
 	return nil
 }
 
-// abort removes the failed slot after printing its last logs, and returns cause.
+// commit makes the release the live one by recording it in state.json, written
+// atomically. This is the point of no return (H-02); followUp then promotes the files.
+func (r *release) commit(ctx context.Context) error {
+	cfg, st := r.s.Config, r.state
+	next := *st
+	next.Status = StatusActive
+	next.DomainAliases, next.RedirectAliases = cfg.DomainAliases, cfg.RedirectAliases
+	next.PreviousSlot, next.PreviousImage = st.ActiveSlot, st.ActiveImage
+	next.ActiveSlot, next.ActiveImage = r.slot, r.image
+	next.Sidecars = r.compose.SidecarServices
+	if err := SaveState(ctx, r.d.Host, r.s.dir(), &next); err != nil {
+		return err
+	}
+	*st = next
+	return nil
+}
+
+// abort undoes a release that failed before its commit: it moves traffic back if it had
+// moved, shows the new slot's last logs, removes the slot and the staged files, and
+// returns cause. The live release, its files and state.json are as before.
 func (r *release) abort(ctx context.Context, cause error) error {
 	ctx = context.WithoutCancel(ctx) // clean up even after Ctrl-C
-	slotCompose := siteCompose(r.s.dir(), r.image, string(r.slot))
-	if out, err := r.d.Host.Run(ctx, slotCompose.String("logs", "--tail", "100", r.slot.Service())+" 2>&1"); err == nil && strings.TrimSpace(out) != "" {
-		r.d.Console.Errorf("Last logs of %s:\n%s", r.slot.Service(), strings.TrimSpace(out))
+	con, h, siteDir := r.d.Console, r.d.Host, r.s.dir()
+	if r.switched {
+		if old := r.state.ActivePort(); old > 0 {
+			con.Warnf("Moving traffic back to %s (port %d)", r.state.ActiveSlot, old)
+			if err := r.d.Proxy.SwitchUpstream(ctx, r.s.proxySite(old, r.state.SSLEnabled)); err != nil {
+				con.Errorf("Could not move traffic back: %v", err)
+			}
+		}
 	}
-	_, _ = r.d.Host.Run(ctx, slotCompose.String("rm", "-sf", r.slot.Service())+" >/dev/null 2>&1")
+	slotCompose := releaseCompose(siteDir, r.image, string(r.slot))
+	if out, err := h.Run(ctx, slotCompose.String("logs", "--tail", "100", r.slot.Service())+" 2>&1"); err == nil && strings.TrimSpace(out) != "" {
+		con.Errorf("Last logs of %s:\n%s", r.slot.Service(), strings.TrimSpace(out))
+	}
+	_, _ = h.Run(ctx, slotCompose.String("rm", "-sf", r.slot.Service())+" >/dev/null 2>&1")
+	removeStaged(ctx, h, siteDir)
 	return cause
 }
 
-// finalize records the release, updates sidecars, retires the previous slot, prunes old
-// images and, if requested, enables HTTPS.
-func (r *release) finalize(ctx context.Context) error {
+func removeStaged(ctx context.Context, h Host, siteDir string) {
+	var files []string
+	for _, f := range []string{stagedEnvFile, stagedComposeFile, releaseComposeFile} {
+		files = append(files, quote(path.Join(siteDir, f)))
+	}
+	_, _ = h.Run(ctx, "rm -f "+strings.Join(files, " "))
+}
+
+// promoteCmd renames the staged files to the live ones. Renames within a directory are
+// atomic, so each live file is either the old or the new one.
+func promoteCmd(siteDir string) string {
+	return fmt.Sprintf("cd %s && mv -f %s %s && mv -f %s %s && rm -f %s", quote(siteDir),
+		stagedEnvFile, liveEnvFile, stagedComposeFile, liveComposeFile, releaseComposeFile)
+}
+
+// followUp runs the steps after the commit: the staged files become the live ones,
+// sidecars move to the new image, the previous slot is stopped (or removed when rollback
+// is off), old images are pruned and, if asked, HTTPS is enabled. Failures do not undo
+// the release; they are reported with a command to retry each (L-08).
+func (r *release) followUp(ctx context.Context) error {
 	con, cfg, st, h := r.d.Console, r.s.Config, r.state, r.d.Host
 	siteDir := r.s.dir()
+	var failed []string
+	retryOnHost := func(what, cmd string, err error) {
+		con.Warnf("%s failed: %v", what, err)
+		failed = append(failed, fmt.Sprintf("%s: ssh -p %d %s@%s %s", what, cfg.Port, cfg.User, cfg.Host, quote(cmd)))
+	}
 
-	if len(r.compose.SidecarServices) > 0 {
-		con.Stepf("Updating sidecars: %s", strings.Join(r.compose.SidecarServices, ", "))
-		if _, err := h.Run(ctx, siteCompose(siteDir, r.image, "sidecars").String("up", "-d")); err != nil {
-			return fmt.Errorf("update sidecars: %w", err)
+	promote := promoteCmd(siteDir)
+	_, promoteErr := h.Run(ctx, promote)
+	if promoteErr != nil {
+		retryOnHost("promoting shared/.env and docker-compose.yml", promote, promoteErr)
+	}
+	if len(st.Sidecars) > 0 {
+		con.Stepf("Updating sidecars: %s", strings.Join(st.Sidecars, ", "))
+		cmd := siteCompose(siteDir, r.image, "sidecars").String("up", "-d")
+		if promoteErr != nil { // the sidecars would start with the previous files
+			failed = append(failed, fmt.Sprintf("updating sidecars, after promoting: ssh -p %d %s@%s %s", cfg.Port, cfg.User, cfg.Host, quote(cmd)))
+		} else if _, err := h.Run(ctx, cmd); err != nil {
+			retryOnHost("updating sidecars", cmd, err)
 		}
 	}
-
-	oldSlot, oldImage := st.ActiveSlot, st.ActiveImage
-	st.Status = StatusActive
-	st.DomainAliases, st.RedirectAliases = cfg.DomainAliases, cfg.RedirectAliases
-	st.PreviousSlot, st.PreviousImage = oldSlot, oldImage
-	st.ActiveSlot, st.ActiveImage = r.slot, r.image
-	st.Sidecars = r.compose.SidecarServices
-	if err := SaveState(ctx, h, siteDir, st); err != nil {
-		return err
-	}
-
-	if oldSlot != "" && oldSlot != r.slot {
-		old := siteCompose(siteDir, oldImage, string(oldSlot))
+	if old := st.PreviousSlot; old != "" && old != r.slot {
+		oldCompose := siteCompose(siteDir, st.PreviousImage, string(old))
+		cmd := oldCompose.String("rm", "-sf", old.Service())
 		if rollbackEnabled(r.s.Driver, cfg) {
-			con.Stepf("Stopping %s (kept for rollback)", oldSlot.Service())
-			_, _ = h.Run(ctx, old.String("stop", oldSlot.Service()))
+			con.Stepf("Stopping %s (kept for rollback)", old.Service())
+			cmd = oldCompose.String("stop", old.Service())
 		} else {
-			con.Stepf("Removing %s", oldSlot.Service())
-			_, _ = h.Run(ctx, old.String("rm", "-sf", oldSlot.Service()))
+			con.Stepf("Removing %s", old.Service())
+		}
+		if _, err := h.Run(ctx, cmd); err != nil {
+			retryOnHost("retiring "+old.Service(), cmd, err)
 		}
 	}
-	pruneImages(ctx, h, cfg, st.ActiveImage, st.PreviousImage)
-
+	if err := pruneImages(ctx, h, cfg, st.ActiveImage, st.PreviousImage); err != nil {
+		con.Warnf("Removing old images failed (the next deploy retries): %v", err)
+	}
 	if r.opts.SetupSSL {
 		if err := enableTLS(ctx, r.d, r.s, st); err != nil {
-			return err
+			con.Warnf("Enabling HTTPS failed: %v", err)
+			failed = append(failed, "enabling HTTPS: local-deploy ssl")
 		}
+	}
+
+	if len(failed) > 0 {
+		return ui.WithHint(fmt.Errorf("%s is live on %s (%s), but %d follow-up step(s) failed: %w", cfg.Domain, r.slot, r.image, len(failed), ErrFollowUp),
+			"retry them with:\n  "+strings.Join(failed, "\n  "))
 	}
 	con.Successf("%s is live on %s (%s)", cfg.Domain, r.slot, r.image)
 	return nil
 }
 
-// syncSharedEnv merges the env file's app variables into the host's shared/.env. Keys
-// that exist only on the host are kept; the driver's MergeEnv hook may adjust the result.
-func syncSharedEnv(ctx context.Context, h Host, con *ui.Console, s Site) error {
-	name := path.Join(s.dir(), "shared", ".env")
+// mergeSharedEnv merges the env file's app variables into the host's shared/.env and
+// returns the result; it writes nothing. Keys that exist only on the host are kept; the
+// driver's MergeEnv hook may adjust the result. Only key names are printed.
+func mergeSharedEnv(ctx context.Context, h Host, con *ui.Console, s Site) (string, error) {
+	name := path.Join(s.dir(), liveEnvFile)
 	existing := map[string]string{}
 	raw, err := h.ReadFile(ctx, name)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
-		return err
+		return "", err
 	default:
 		if existing, err = config.ParseEnvBytes(raw); err != nil {
-			return fmt.Errorf("parse the host's shared/.env: %w", err)
+			return "", fmt.Errorf("parse the host's shared/.env: %w", err)
 		}
 	}
 
@@ -325,7 +467,7 @@ func syncSharedEnv(ctx context.Context, h Host, con *ui.Console, s Site) error {
 	for _, note := range merged.Notes {
 		con.Infof("%s", note)
 	}
-	return h.WriteFile(ctx, name, []byte(config.FormatEnvFile(merged.Merged)), 0o600)
+	return config.FormatEnvFile(merged.Merged), nil
 }
 
 func rollbackEnabled(d *driver.Driver, cfg *config.Config) bool {
@@ -334,11 +476,11 @@ func rollbackEnabled(d *driver.Driver, cfg *config.Config) bool {
 
 // pruneImages removes the site's images beyond DEPLOY_KEEP_RELEASES, never the active or
 // previous release.
-func pruneImages(ctx context.Context, h Host, cfg *config.Config, active, previous string) {
+func pruneImages(ctx context.Context, h Host, cfg *config.Config, active, previous string) error {
 	keep := max(cfg.KeepReleases, 1)
 	tags := appImages(ctx, h, cfg)
 	if len(tags) <= keep {
-		return
+		return nil
 	}
 	var remove []string
 	for _, tag := range tags[keep:] {
@@ -346,9 +488,11 @@ func pruneImages(ctx context.Context, h Host, cfg *config.Config, active, previo
 			remove = append(remove, quote(tag))
 		}
 	}
-	if len(remove) > 0 {
-		_, _ = h.Run(ctx, "docker image rm "+strings.Join(remove, " ")+" >/dev/null 2>&1 || true")
+	if len(remove) == 0 {
+		return nil
 	}
+	_, err := h.Run(ctx, "docker image rm "+strings.Join(remove, " "))
+	return err
 }
 
 func healthOptions(cfg *config.Config, port int) PollOptions {

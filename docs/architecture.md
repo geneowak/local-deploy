@@ -58,17 +58,29 @@ local-deploy deploy -e production
        lock       flock on the site directory: one operation per site at a time
        build      docker build for the server's platform (uname -m), tagged <site>-app:<time>
        transfer   docker save | ssh docker load, or a resumable file upload
-       prepare    merge shared/.env, create data/ paths, write docker-compose.yml,
-                  start backing services
+       stage      merge the env into shared/.env.next; write docker-compose.yml.next
+                  (the next live file) and docker-compose.release.yml (the same
+                  services, loading shared/.env.next, for this release's containers);
+                  create data/ paths
+       backing    start backing services that are not running (--recreate-backing
+                  recreates changed ones)
+       release    run DEPLOY_RELEASE_CMD once in a one-off container of the new image
        start      start the new image in the idle slot (blue or green), poll its health
-                  path, then run DEPLOY_POST_START_CMD in it
+                  path, failing at once if the container stops or keeps restarting,
+                  then run DEPLOY_POST_START_CMD in it
        cutover    point the nginx upstream at the new slot and reload nginx
-       finalize   move sidecars to the new image, record state.json, stop the old slot
-                  (kept for rollback when the driver allows it), prune old images
+       commit     state.json, written atomically, records the new slot: the point
+                  of no return
+       follow-up  rename the .next files over shared/.env and docker-compose.yml,
+                  move sidecars to the new image, stop the old slot (kept for
+                  rollback when the driver allows it), prune old images, --setup-ssl
 ```
 
-If `start` or `cutover` fails, `abort` removes the new slot and the live release keeps serving.
-The tests in `internal/deploy` check this with scripted failures.
+If a step up to `commit` fails, `abort` moves traffic back if it had moved, removes the new slot
+and the staged files, and the live release keeps serving with its files and `state.json`
+unchanged. The release command is not undone, so migrations must work with the live release.
+Follow-up failures do not undo the release: `Deploy` returns `ErrFollowUp`, with a hint listing a
+command to retry each failed step. The tests in `internal/deploy` check this with scripted failures.
 
 ## On the server
 
@@ -77,7 +89,10 @@ The tests in `internal/deploy` check this with scripted failures.
 ├── .deploy.lock                held while a command runs
 ├── state.json                  slots, ports, live and previous image
 ├── docker-compose.yml          generated from docker-compose.deploy.yml
+├── docker-compose.yml.next     a release in progress: the next docker-compose.yml
+├── docker-compose.release.yml  a release in progress: runs its containers with .env.next
 ├── shared/.env                 runtime env (mode 0600); keys only on the server are kept
+├── shared/.env.next            a release in progress
 └── data/                       bind mounts that outlive releases
 ```
 

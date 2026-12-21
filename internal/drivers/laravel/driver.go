@@ -28,10 +28,11 @@ var Driver = driver.Driver{
 		HealthPath:        "/up",
 		ClientMaxBodySize: "50m",
 		StopGracePeriod:   65 * time.Second,
+		ReleaseCommand:    "php artisan migrate --force",
 	},
 	Rollback: driver.RollbackPolicy{
 		Mode:   driver.RollbackForbidden,
-		Reason: "Laravel runs database migrations on start, so an older release may not match the schema; fix forward with a new deploy",
+		Reason: "each release runs database migrations, so an older release may not match the schema; fix forward with a new deploy",
 	},
 	BuildArgPrefixes: []string{"VITE_"},
 	RequiredEnv:      []string{"APP_KEY", "APP_URL"},

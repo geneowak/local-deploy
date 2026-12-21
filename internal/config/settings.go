@@ -147,6 +147,14 @@ var settings = []setting{
 		set: secondsSetting(1, func(c *Config, d time.Duration) { c.HealthInterval = d })},
 	{Key: "DEPLOY_HEALTH_INITIAL_DELAY", Default: "3", Doc: "Seconds to wait before the first health check",
 		set: secondsSetting(0, func(c *Config, d time.Duration) { c.HealthInitialDelay = d })},
+	{Key: "DEPLOY_RELEASE_CMD", DefaultDoc: "driver", Doc: "Command run once per release in a one-off container of the new image, after backing services start and before the new slot does, such as database migrations; `none` disables the driver's default",
+		set: func(c *Config, v string) error {
+			if strings.EqualFold(v, "none") {
+				v = ""
+			}
+			c.ReleaseCmd = v
+			return nil
+		}},
 	{Key: "DEPLOY_POST_START_CMD", Doc: "Command run in the new `app` container after it is healthy, before traffic switches",
 		set: func(c *Config, v string) error { c.PostStartCmd = v; return nil }},
 	{Key: "DEPLOY_KEEP_RELEASES", Default: strconv.Itoa(DefaultKeepReleases), Doc: "Number of app images kept on the server",

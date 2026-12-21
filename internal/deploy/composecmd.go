@@ -8,16 +8,38 @@ import (
 // allProfiles selects every service in the server-side compose file.
 var allProfiles = []string{string(Blue), string(Green), "sidecars"}
 
+// The live files and the staged files of a release in progress, relative to the site
+// directory. A release writes only staged files and promotes them after it has committed,
+// so a failed release never changes what the live containers would load (H-03).
+const (
+	liveComposeFile = "docker-compose.yml"
+	liveEnvFile     = "shared/.env"
+	// releaseComposeFile runs the release's own containers (release command, new slot,
+	// new backing services) with the staged env.
+	releaseComposeFile = "docker-compose.release.yml"
+	stagedEnvFile      = "shared/.env.next"
+	// stagedComposeFile becomes docker-compose.yml; it loads shared/.env.
+	stagedComposeFile = "docker-compose.yml.next"
+)
+
 // composeCmd builds `docker compose` command lines for a site. It is the only place they
-// are built, so every command uses the same directory, env file and image variable (G-07).
+// are built, so every command uses the same directory, files and image variable (G-07).
 type composeCmd struct {
 	dir      string // site directory on the host
+	file     string // compose file; "" means the live docker-compose.yml
+	envFile  string // env file for ${VAR} interpolation
 	image    string // APP_IMAGE; compose needs a value even for commands that do not use it
 	profiles []string
 }
 
+// siteCompose runs compose with the site's live files.
 func siteCompose(siteDir, image string, profiles ...string) composeCmd {
-	return composeCmd{dir: siteDir, image: image, profiles: profiles}
+	return composeCmd{dir: siteDir, envFile: liveEnvFile, image: image, profiles: profiles}
+}
+
+// releaseCompose runs compose with a release's staged files.
+func releaseCompose(siteDir, image string, profiles ...string) composeCmd {
+	return composeCmd{dir: siteDir, file: releaseComposeFile, envFile: stagedEnvFile, image: image, profiles: profiles}
 }
 
 // String returns the shell command running `docker compose <args>` in the site directory.
@@ -27,7 +49,11 @@ func (c composeCmd) String(args ...string) string {
 		image = "unused"
 	}
 	var b strings.Builder
-	b.WriteString("cd " + quote(c.dir) + " && APP_IMAGE=" + word(image) + " docker compose --env-file shared/.env")
+	b.WriteString("cd " + quote(c.dir) + " && APP_IMAGE=" + word(image) + " docker compose")
+	if c.file != "" {
+		b.WriteString(" -f " + word(c.file))
+	}
+	b.WriteString(" --env-file " + word(c.envFile))
 	for _, p := range c.profiles {
 		b.WriteString(" --profile " + word(p))
 	}

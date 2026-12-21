@@ -62,18 +62,33 @@ read .env.deploy.<env>, validate the project
 lock the site ──────────────────────────────────► .deploy.lock held until the command ends
 docker build for the server's platform
 send the image ─────────────────────────────────► docker load <site>-app:<time>
-merge the app env ──────────────────────────────► shared/.env (0600), server-only keys kept
-                                                  start backing services (postgres, redis)
+merge the app env ──────────────────────────────► shared/.env.next (0600), server-only keys kept
+                                                  docker-compose.yml.next
+                                                  start backing services that are not running
+                                                  release command once, e.g. migrations
                                                   start the idle slot, e.g. app-green on 127.0.0.1:8081
 poll http://127.0.0.1:8081/<health> via SSH ────► 200 OK
                                                   nginx upstream → 8081, nginx -t, reload
-                                                  workers move to the new image
-                                                  state.json saved, old slot stopped, old images pruned
+                                                  commit: state.json saved,
+                                                  .next files become the live ones
+                                                  workers move to the new image,
+                                                  old slot stopped, old images pruned
 ```
 
-If the new slot fails to start, fails its health check or `DEPLOY_POST_START_CMD`, or nginx rejects the
-change, `local-deploy` prints the slot's last 100 log lines, removes it, and leaves the live release
-serving. [docs/architecture.md](docs/architecture.md) has the details.
+Until it commits, a release only writes staged files (`*.next` and `docker-compose.release.yml`).
+If the release command, the new slot, its health check, `DEPLOY_POST_START_CMD`, the nginx change or
+saving `state.json` fails, `local-deploy` moves traffic back if it had moved, prints the slot's last
+100 log lines, removes the slot and the staged files, and leaves the live release, its files and
+`state.json` as they were. A slot whose container stops, or restarts more than twice, fails
+at once instead of waiting for the health timeout.
+
+After the commit the release is live. If renaming the staged files, moving the workers, stopping the
+old slot or `--setup-ssl` fails then, the deploy reports which steps failed with a command to retry each one, and exits non-zero.
+
+Backing services (databases, caches) are started when missing and otherwise left running, so a deploy
+never restarts the database. To apply a changed backing-service configuration, deploy with
+`--recreate-backing`, which recreates the changed ones. [docs/architecture.md](docs/architecture.md)
+has the details.
 
 ## Requirements
 
@@ -256,6 +271,7 @@ Keep one gitignored file per environment in the project root:
 | `DEPLOY_HEALTH_TIMEOUT` | `60` | Seconds to wait for a healthy response |
 | `DEPLOY_HEALTH_INTERVAL` | `2` | Seconds between health checks |
 | `DEPLOY_HEALTH_INITIAL_DELAY` | `3` | Seconds to wait before the first health check |
+| `DEPLOY_RELEASE_CMD` | driver | Command run once per release in a one-off container of the new image, after backing services start and before the new slot does, such as database migrations; `none` disables the driver's default |
 | `DEPLOY_POST_START_CMD` | — | Command run in the new `app` container after it is healthy, before traffic switches |
 | `DEPLOY_KEEP_RELEASES` | `3` | Number of app images kept on the server |
 | `DEPLOY_DISABLE_ROLLBACK` | driver | `true` blocks `rollback`; `false` allows it where the driver permits |
@@ -293,7 +309,8 @@ templates and the scaffold that `setup` writes.
 | Health path | `/up` | `/` | `/health` | `/` |
 | Build args | `VITE_*` | `VITE_*`, `PUBLIC_*`, `REACT_APP_*`, `NEXT_PUBLIC_*`, `NUXT_PUBLIC_*` | `BUILD_*`, plus `VERSION` and `COMMIT_SHA` (from git) | `DEPLOY_BUILD_ARGS` only |
 | Max body size, stop grace | `50m`, 65 s | `5m`, 10 s | `20m`, 15 s | `10m`, 10 s |
-| Rollback | forbidden: migrates on start, fix forward | allowed | guarded | guarded |
+| Release command | `php artisan migrate --force` | — | — | — |
+| Rollback | forbidden: migrates, fix forward | allowed | guarded | guarded |
 
 Laravel specifics:
 
@@ -302,8 +319,13 @@ Laravel specifics:
 - `storage/` is bind-mounted from the server's `data/storage`, including the SQLite database at
   `storage/database/database.sqlite`, so data survives releases. The directories are created with the
   container user as owner before the app starts.
-- The scaffold's `start-container` runs migrations in the web container and enables SQLite WAL mode.
-  Sidecars given a command (`queue:work`, `schedule:work`) only run that command.
+- Migrations run once per release as the release command, in a one-off container of the new image,
+  before the new web container starts. A failed migration stops the deploy with the live release
+  serving. Migrations must keep working with the live release (add columns first, drop them a
+  release later), because a later failure does not undo them. Set `DEPLOY_RELEASE_CMD=none` to
+  run them yourself.
+- The scaffold's `start-container` caches config and enables SQLite WAL mode. Sidecars given a command
+  (`queue:work`, `schedule:work`) only run that command.
 
 New framework? See [docs/writing-a-driver.md](docs/writing-a-driver.md).
 
@@ -405,7 +427,7 @@ instead of another site's pages.
 previous slot instead of removing it, so it can be started again.
 An older release may not work with a database that a newer one migrated, so drivers decide:
 
-- **forbidden** (`laravel`): migrations run on start; `rollback` always refuses. Fix forward with a new deploy.
+- **forbidden** (`laravel`): every release migrates; `rollback` always refuses. Fix forward with a new deploy.
 - **guarded** (`go`, `generic`): refused unless `DEPLOY_DISABLE_ROLLBACK=false` is set **and** `--force` is
   passed. Opt in only if every release can run against the previous release's schema.
 - **allowed** (`spa`): an instant, health-checked switch back. `DEPLOY_DISABLE_ROLLBACK=true` blocks it.

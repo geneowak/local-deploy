@@ -232,6 +232,7 @@ func (inv *invocation) deployCmd() *cobra.Command {
 	c.Flags().BoolVar(&opts.SetupSSL, "setup-ssl", false, "enable HTTPS after the deploy")
 	c.Flags().String("ssl-email", "", "Let's Encrypt account email")
 	c.Flags().BoolVar(&opts.AllowPublicPorts, "allow-public-ports", false, "allow backing services to publish ports beyond 127.0.0.1")
+	c.Flags().BoolVar(&opts.RecreateBacking, "recreate-backing", false, "recreate backing services whose configuration changed (restarts them)")
 	c.Flags().Int("keep-releases", config.DefaultKeepReleases, "number of release images to keep on the server")
 	return c
 }

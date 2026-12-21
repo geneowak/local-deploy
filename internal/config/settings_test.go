@@ -172,6 +172,24 @@ func TestParse_EverySetting(t *testing.T) {
 	}
 }
 
+func TestParse_ReleaseCmd(t *testing.T) {
+	opts := Options{Defaults: fixed(Defaults{ReleaseCmd: "php artisan migrate --force"})}
+	for value, want := range map[string]string{
+		"":                 "php artisan migrate --force", // the driver's default
+		"none":             "",
+		"NONE":             "",
+		"./bin/migrate up": "./bin/migrate up",
+	} {
+		values := required()
+		if value != "" {
+			values = with(values, "DEPLOY_RELEASE_CMD", value)
+		}
+		if got := parse(t, values, opts).ReleaseCmd; got != want {
+			t.Errorf("DEPLOY_RELEASE_CMD=%q: ReleaseCmd = %q, want %q", value, got, want)
+		}
+	}
+}
+
 func TestParse_Overrides(t *testing.T) {
 	cfg := parse(t, with(required(), "DEPLOY_PLATFORM", "linux/amd64", "DEPLOY_UFW", "true"), Options{
 		Overrides: map[string]string{"DEPLOY_PLATFORM": "linux/arm64", "DEPLOY_UFW": "false", "DEPLOY_KEEP_RELEASES": ""},

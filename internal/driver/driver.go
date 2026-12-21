@@ -56,6 +56,10 @@ type Defaults struct {
 	HealthPath        string
 	ClientMaxBodySize string // nginx size, e.g. "50m"
 	StopGracePeriod   time.Duration
+	// ReleaseCommand runs once per release in a one-off container of the new image, after
+	// backing services start and before the new slot does; typically database migrations.
+	// A failure stops the deploy with the live release untouched. Empty means none.
+	ReleaseCommand string
 }
 
 // RollbackMode says whether `rollback` may switch traffic back to the previous release.

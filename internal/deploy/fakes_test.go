@@ -40,6 +40,8 @@ type fakeHost struct {
 	loaded         int    // images received by `docker load`
 	dialTarget     string // where DialTCP really connects
 	failOn         string // Run fails for commands containing this
+	failWrite      string // WriteFile fails for names ending in this
+	inspectOut     string // `docker inspect` of a slot container: "<status> <exit code> <restarts>"
 	reconnected    int
 	locks          int // currently held
 	held           map[string]bool
@@ -70,6 +72,17 @@ func (f *fakeHost) Run(_ context.Context, cmd string) (string, error) {
 		return out.String(), nil
 	case strings.HasPrefix(cmd, "stat -c %s "):
 		return fmt.Sprint(len(f.files[firstQuoted(cmd)])), nil
+	case strings.Contains(cmd, " && mv -f shared/.env.next shared/.env && "):
+		dir := firstQuoted(cmd)
+		f.files[dir+"/shared/.env"] = f.files[dir+"/shared/.env.next"]
+		f.files[dir+"/docker-compose.yml"] = f.files[dir+"/docker-compose.yml.next"]
+		for _, name := range []string{"/shared/.env.next", "/docker-compose.yml.next", "/docker-compose.release.yml"} {
+			delete(f.files, dir+name)
+		}
+	case strings.HasPrefix(cmd, "rm -f '"):
+		for _, name := range strings.Split(strings.TrimPrefix(cmd, "rm -f "), " ") {
+			delete(f.files, strings.Trim(name, "'"))
+		}
 	case strings.HasPrefix(cmd, "docker load -i "):
 		f.loaded++
 	case strings.Contains(cmd, "ss -tlnH"):
@@ -83,6 +96,8 @@ func (f *fakeHost) Run(_ context.Context, cmd string) (string, error) {
 		return "Docker Compose version v2.29.7\n", nil
 	case strings.Contains(cmd, "ps -a --format json"):
 		return f.psOutput, nil
+	case strings.Contains(cmd, "docker inspect --format"):
+		return f.inspectOut, nil
 	case strings.Contains(cmd, "docker image ls"):
 		return f.imagesOut, nil
 	case strings.Contains(cmd, "logs --tail 100"):
@@ -142,6 +157,9 @@ func (f *fakeHost) ReadFile(_ context.Context, name string) ([]byte, error) {
 func (f *fakeHost) WriteFile(_ context.Context, name string, data []byte, _ fs.FileMode) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.failWrite != "" && strings.HasSuffix(name, f.failWrite) {
+		return fmt.Errorf("simulated failure writing %s", name)
+	}
 	f.files[name] = string(data)
 	return nil
 }
@@ -251,6 +269,7 @@ type fakeProxy struct {
 	tls          []proxy.Site
 	removedSites []string
 	deletedCerts []string
+	failApply    bool // ApplySite fails, as when nginx -t rejects the site
 }
 
 var _ proxy.Proxy = (*fakeProxy)(nil)
@@ -263,6 +282,9 @@ func (p *fakeProxy) Install(context.Context) error {
 func (p *fakeProxy) ApplySite(_ context.Context, site proxy.Site) error {
 	if _, err := proxy.Render(site); err != nil {
 		return err
+	}
+	if p.failApply {
+		return errors.New("simulated nginx -t failure")
 	}
 	p.siteExists = true
 	p.applied = append(p.applied, site)

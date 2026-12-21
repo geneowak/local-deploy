@@ -10,7 +10,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const sharedEnvFileRelPath = "./shared/.env"
+// DefaultEnvFile is the runtime env file every app container loads, relative to the site directory.
+const DefaultEnvFile = "./shared/.env"
 
 // TransformOptions parameterizes the server-side blue/green/sidecar Compose transformation.
 type TransformOptions struct {
@@ -21,6 +22,9 @@ type TransformOptions struct {
 	StopGracePeriod  time.Duration
 	AppEnv           map[string]string
 	AllowPublicPorts bool
+	// EnvFile is the env file app containers load; empty means DefaultEnvFile. A release
+	// stages its compose file with the staged env file, ./shared/.env.next.
+	EnvFile string
 }
 
 // TransformResult holds the deterministic server-side docker-compose.yml bytes and service breakdown.
@@ -69,13 +73,17 @@ func Transform(ctx context.Context, userComposeYAML []byte, opts TransformOption
 		doc["name"] = opts.ProjectName
 	}
 
+	envFile := opts.EnvFile
+	if envFile == "" {
+		envFile = DefaultEnvFile
+	}
 	rawServices := doc["services"].(map[string]any)
 	appTemplate := rawServices["app"].(map[string]any)
 
 	outServices := make(map[string]any, len(rawServices)+1)
 
-	outServices["app-blue"] = buildSlotService(appTemplate, "blue", opts.BluePort, opts.ContainerPort, opts.StopGracePeriod)
-	outServices["app-green"] = buildSlotService(appTemplate, "green", opts.GreenPort, opts.ContainerPort, opts.StopGracePeriod)
+	outServices["app-blue"] = buildSlotService(appTemplate, "blue", opts.BluePort, opts.ContainerPort, opts.StopGracePeriod, envFile)
+	outServices["app-green"] = buildSlotService(appTemplate, "green", opts.GreenPort, opts.ContainerPort, opts.StopGracePeriod, envFile)
 
 	sidecarSet := make(map[string]bool, len(inspection.SidecarServices))
 	for _, s := range inspection.SidecarServices {
@@ -98,7 +106,7 @@ func Transform(ctx context.Context, userComposeYAML []byte, opts TransformOption
 		if sidecarSet[name] {
 			svc["image"] = "${APP_IMAGE}"
 			svc["profiles"] = []string{"sidecars"}
-			svc["env_file"] = prependUniqueEnvFile(svc["env_file"], sharedEnvFileRelPath)
+			svc["env_file"] = prependUniqueEnvFile(svc["env_file"], envFile)
 		}
 
 		outServices[name] = svc
@@ -126,6 +134,7 @@ func buildSlotService(
 	hostPort int,
 	containerPort int,
 	stopGrace time.Duration,
+	envFile string,
 ) map[string]any {
 	svc := deepCopyMap(appBase)
 	delete(svc, "build")
@@ -134,7 +143,7 @@ func buildSlotService(
 	svc["image"] = "${APP_IMAGE}"
 	svc["profiles"] = []string{slot}
 	svc["ports"] = []string{fmt.Sprintf("127.0.0.1:%d:%d", hostPort, containerPort)}
-	svc["env_file"] = prependUniqueEnvFile(svc["env_file"], sharedEnvFileRelPath)
+	svc["env_file"] = prependUniqueEnvFile(svc["env_file"], envFile)
 	ensureDefaultRestart(svc)
 
 	if _, hasGrace := svc["stop_grace_period"]; !hasGrace && stopGrace > 0 {

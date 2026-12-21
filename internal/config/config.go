@@ -42,6 +42,7 @@ type Defaults struct {
 	ClientMaxBodySize string
 	StopGracePeriod   time.Duration
 	DisableRollback   bool
+	ReleaseCmd        string
 }
 
 // Secret holds a credential. It prints as "[redacted]" so it cannot leak through fmt or logs;
@@ -93,6 +94,7 @@ type Config struct {
 	HealthTimeout      time.Duration
 	HealthInterval     time.Duration
 	HealthInitialDelay time.Duration
+	ReleaseCmd         string // run once per release before the new slot starts; "" for none
 	PostStartCmd       string
 
 	KeepReleases    int
@@ -140,6 +142,7 @@ func Parse(values map[string]string, opts Options) (*Config, map[string]string, 
 		ClientMaxBodySize: d.ClientMaxBodySize,
 		StopGracePeriod:   d.StopGracePeriod,
 		DisableRollback:   d.DisableRollback,
+		ReleaseCmd:        d.ReleaseCmd,
 	}
 	if cfg.ContainerPort == 0 {
 		cfg.ContainerPort = 8080

@@ -19,6 +19,9 @@ type PollOptions struct {
 	InitialDelay time.Duration
 	Interval     time.Duration
 	Timeout      time.Duration
+	// Alive, if set, runs after each failed probe; an error ends polling at once, so a
+	// container that crashed fails the deploy without waiting for Timeout (H-10).
+	Alive func(context.Context) error
 }
 
 // PollHealth waits InitialDelay and repeatedly sends HTTP GET requests to
@@ -75,6 +78,11 @@ func PollHealth(ctx context.Context, dialTCP TCPDialer, opts PollOptions) (time.
 			lastFailure = probeErr.Error()
 		default:
 			lastFailure = fmt.Sprintf("HTTP %d", statusCode)
+		}
+		if opts.Alive != nil && deadlineCtx.Err() == nil {
+			if err := opts.Alive(deadlineCtx); err != nil {
+				return 0, fmt.Errorf("%w (last health failure: %s)", err, lastFailure)
+			}
 		}
 
 		select {

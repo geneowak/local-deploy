@@ -219,6 +219,7 @@ func ConfigDefaults(d *driver.Driver) config.Defaults {
 		ClientMaxBodySize: d.Defaults.ClientMaxBodySize,
 		StopGracePeriod:   d.Defaults.StopGracePeriod,
 		DisableRollback:   d.Rollback.Mode != driver.RollbackAllowed,
+		ReleaseCmd:        d.Defaults.ReleaseCommand,
 	}
 }
 
