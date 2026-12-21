@@ -164,7 +164,10 @@ func (n *Nginx) Install(ctx context.Context) error {
 		fmt.Sprintf("if ! nginx -t; then if [ -f %[1]s.bak ]; then mv -f %[1]s.bak %[1]s; else rm -f %[1]s; fi; exit 1; fi", sharedConfigPath),
 		"rm -f " + sharedConfigPath + ".bak",
 		"systemctl enable nginx",
-		"systemctl reload-or-restart nginx",
+		// nginx -t passed, so a failed start is usually a port that another server holds;
+		// the journal says which.
+		"{ systemctl reload-or-restart nginx || { journalctl -u nginx -n 15 --no-pager -o cat >&2; " +
+			"echo 'nginx did not start; is another web server using port 80 or 443? (ss -ltnp)' >&2; exit 1; }; }",
 	}, " && ")
 	if _, err := n.host.RunSudo(ctx, script); err != nil {
 		return fmt.Errorf("install nginx and certbot: %w", err)

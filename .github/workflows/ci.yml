@@ -74,3 +74,9 @@ jobs:
           E2E_KEY_FILE: ${{ runner.temp }}/id_ed25519
           E2E_KNOWN_HOSTS_FILE: ${{ runner.temp }}/known_hosts
           E2E_SUDO_PASSWORD: e2e-ci-password
+      - name: Host diagnostics
+        if: failure()
+        run: |
+          sudo ss -ltnp
+          sudo journalctl -u nginx -n 50 --no-pager || true
+          sudo systemctl --no-pager status nginx || true
