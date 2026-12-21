@@ -24,13 +24,17 @@ func TestDestroyDeployCleanup(t *testing.T) {
 	e.host.imagesOut = "app_example_com-app:v1\n"
 
 	err := deploy.Cleanup(ctx, e.deps(domain), s, deploy.CleanupOptions{})
-	if err == nil || !strings.Contains(err.Error(), "is active, not destroyed") || !strings.Contains(ui.Hint(err), "destroy") {
+	if !errors.Is(err, deploy.ErrPreflight) || !strings.Contains(err.Error(), "is active, not destroyed") || !strings.Contains(ui.Hint(err), "destroy") {
 		t.Fatalf("cleanup before destroy = %v", err)
 	}
 
 	err = deploy.Destroy(ctx, e.deps("wrong.example.com\n"), s, deploy.DestroyOptions{})
 	if !errors.Is(err, ui.ErrAborted) || !e.proxy.siteExists {
 		t.Fatalf("destroy with the wrong domain = %v (site kept: %v)", err, e.proxy.siteExists)
+	}
+	err = deploy.Destroy(ctx, e.deps(""), s, deploy.DestroyOptions{ConfirmDomain: "wrong.example.com"})
+	if !errors.Is(err, deploy.ErrPolicy) || !e.proxy.siteExists {
+		t.Fatalf("destroy with the wrong --confirm-domain = %v (site kept: %v)", err, e.proxy.siteExists)
 	}
 
 	if err := deploy.Destroy(ctx, e.deps(domain), s, deploy.DestroyOptions{}); err != nil {

@@ -64,9 +64,13 @@ func New() *App {
 
 // Run executes the command line args (without the program name).
 func (a *App) Run(ctx context.Context, args []string) error {
-	root := a.newRoot()
+	inv, root := a.newRoot()
 	root.SetArgs(args)
-	return root.ExecuteContext(ctx)
+	err := root.ExecuteContext(ctx)
+	if err != nil && !inv.started { // flags, arguments or the command name were wrong
+		err = usageError{err}
+	}
+	return err
 }
 
 // invocation is one run of the program: the App plus what the global flags decided.
@@ -75,6 +79,8 @@ type invocation struct {
 	env, configFile string
 	verbose, noTTY  bool
 	lockTimeout     time.Duration
+	ci              string // the CI provider (see ciProvider), or "" outside CI
+	started         bool   // the command line was valid and the command started
 
 	con    *ui.Console
 	prompt *ui.Prompter // the only reader of In, so piped answers are never lost (M-11)
@@ -82,12 +88,13 @@ type invocation struct {
 
 // start applies the global flags; it runs before every command.
 func (inv *invocation) start() {
+	inv.started = true
 	inv.con = ui.NewConsole(inv.Err, inv.noTTY)
 	inv.prompt = ui.NewPrompter(inv.In, inv.Err, inv.Terminal && !inv.noTTY)
 }
 
 // site loads the env file and resolves the site it describes. overrides are DEPLOY_*
-// values from command-line flags.
+// values from command-line flags. Its errors are usage errors.
 func (inv *invocation) site(ctx context.Context, overrides map[string]string) (deploy.Site, error) {
 	dir := inv.Dir
 	if dir == "" {
@@ -98,16 +105,16 @@ func (inv *invocation) site(ctx context.Context, overrides map[string]string) (d
 	}
 	file, err := config.ResolvePath(dir, inv.env, inv.configFile)
 	if err != nil {
-		return deploy.Site{}, err
+		return deploy.Site{}, usageError{err}
 	}
 	f, err := config.Load(ctx, file, config.Options{Defaults: driverDefaults, Overrides: overrides, LookupEnv: inv.LookupEnv})
 	switch {
 	case errors.Is(err, config.ErrEnvFileTracked):
-		return deploy.Site{}, ui.WithHint(err, fmt.Sprintf("run `git rm --cached %s`, commit, and rotate every secret the file held", filepath.Base(file)))
+		return deploy.Site{}, usageError{ui.WithHint(err, fmt.Sprintf("run `git rm --cached %s`, commit, and rotate every secret the file held", filepath.Base(file)))}
 	case errors.Is(err, config.ErrEnvFileNotIgnored):
-		return deploy.Site{}, ui.WithHint(err, "add `.env.deploy*` and `!.env.deploy.example` to .gitignore")
+		return deploy.Site{}, usageError{ui.WithHint(err, "add `.env.deploy*` and `!.env.deploy.example` to .gitignore")}
 	case err != nil:
-		return deploy.Site{}, err
+		return deploy.Site{}, usageError{err}
 	}
 	for _, w := range f.Warnings {
 		inv.con.Warnf("%s", w)
@@ -126,6 +133,9 @@ func driverDefaults(app string) (config.Defaults, error) {
 
 // remote connects to the site's host and runs fn with the resulting Deps.
 func (inv *invocation) remote(ctx context.Context, s deploy.Site, fn func(deploy.Deps) error) error {
+	if err := inv.requireHostPin(s); err != nil {
+		return err
+	}
 	conn, err := inv.Connect(ctx, s.Config, inv.prompt)
 	if err != nil {
 		return err

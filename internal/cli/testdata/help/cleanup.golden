@@ -4,12 +4,13 @@ Usage:
   local-deploy cleanup [flags]
 
 Flags:
-      --force   do not ask to type the domain
-  -h, --help    help for cleanup
+      --confirm-domain string   the site's domain, instead of typing it; required in CI
+      --force                   do not ask to type the domain
+  -h, --help                    help for cleanup
 
 Global Flags:
   -c, --config string           env file to load instead of .env.deploy.<env>
   -e, --env string              environment: loads .env.deploy.<env>
-      --lock-timeout duration   wait this long for another operation on the site to finish (10m when CI=true)
-      --no-tty                  never prompt; plain output (default when CI=true)
+      --lock-timeout duration   wait this long for another operation on the site to finish (10m in CI)
+      --no-tty                  never prompt; plain output (default in CI)
   -v, --verbose                 stream docker build output

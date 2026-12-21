@@ -142,9 +142,13 @@ func confirm(d Deps, force bool, question string) error {
 	return answered(ok, err)
 }
 
-// confirmTyped asks the user to type the site's domain unless force is set.
-func confirmTyped(d Deps, s Site, force bool, warning string) error {
-	if force {
+// confirmTyped asks the user to type the site's domain, unless force is set or typed,
+// from --confirm-domain, is the domain already.
+func confirmTyped(d Deps, s Site, force bool, typed, warning string) error {
+	switch {
+	case typed != "" && typed != s.Config.Domain:
+		return Refused(fmt.Errorf("--confirm-domain %s does not match the site's domain %s", typed, s.Config.Domain))
+	case typed != "" || force:
 		return nil
 	}
 	ok, err := d.Prompt.ConfirmTyped(warning, s.Config.Domain)

@@ -62,7 +62,7 @@ func Deploy(ctx context.Context, d Deps, s Site, opts DeployOptions) error {
 	con.Stepf("Validating project files")
 	p, err := validateProject(ctx, con, s, opts.AllowPublicPorts)
 	if err != nil {
-		return err
+		return mark(ErrPreflight, err)
 	}
 	if err := d.Docker.CheckDaemon(ctx); err != nil {
 		return err
@@ -83,21 +83,21 @@ func Deploy(ctx context.Context, d Deps, s Site, opts DeployOptions) error {
 		return err
 	}
 	if _, err := d.Host.Privileged(ctx, helper.Version, nil, nil); err != nil {
-		return fmt.Errorf("the deploy cannot run its root actions: %w", err)
+		return mark(ErrPreflight, fmt.Errorf("the deploy cannot run its root actions: %w", err))
 	}
 	claimed, err := checkPeers(ctx, d.Host, cfg)
 	if err != nil {
-		return err
+		return mark(ErrPreflight, err)
 	}
 	if err := checkPorts(cfg, st, claimed); err != nil {
-		return err
+		return mark(ErrPreflight, err)
 	}
 	merged, err := mergeSharedEnv(ctx, d.Host, s)
 	if err != nil {
 		return err
 	}
 	if err := checkEnv(con, s, merged.Merged); err != nil {
-		return err
+		return mark(ErrPreflight, err)
 	}
 
 	r := &release{d: d, s: s, opts: opts, project: p, lock: held, state: st, slot: st.NextSlot(), env: merged}
@@ -354,7 +354,7 @@ func (r *release) commit(ctx context.Context) error {
 
 // abort undoes a release that failed before its commit: it moves traffic back if it had
 // moved, shows the new slot's last logs, removes the slot and the staged files, and
-// returns cause. The live release, its files and state.json are as before.
+// returns cause marked ErrRelease. The live release, its files and state.json are as before.
 func (r *release) abort(ctx context.Context, cause error) error {
 	ctx = context.WithoutCancel(ctx) // clean up even after Ctrl-C
 	con, h, siteDir := r.d.Console, r.d.Host, r.s.dir()
@@ -372,7 +372,7 @@ func (r *release) abort(ctx context.Context, cause error) error {
 	}
 	_, _ = h.Run(ctx, slotCompose.String("rm", "-sf", r.slot.Service())+" >/dev/null 2>&1")
 	removeStaged(ctx, h, siteDir)
-	return cause
+	return mark(ErrRelease, cause)
 }
 
 func removeStaged(ctx context.Context, h Host, siteDir string) {

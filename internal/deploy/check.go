@@ -92,7 +92,12 @@ func buildPlatform(ctx context.Context, h Host, configured string) (string, erro
 
 // Check validates the local project and checks, without changing anything, that the host
 // is ready for a deploy: SSH, sudo, Docker, nginx, platform, the site's state and its ports.
+// Every failure is marked ErrPreflight.
 func Check(ctx context.Context, d Deps, s Site, opts CheckOptions) error {
+	return mark(ErrPreflight, check(ctx, d, s, opts))
+}
+
+func check(ctx context.Context, d Deps, s Site, opts CheckOptions) error {
 	con, cfg := d.Console, s.Config
 
 	con.Stepf("Validating project files")

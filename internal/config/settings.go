@@ -174,6 +174,8 @@ var settings = []setting{
 		set: intSetting(1, 100, func(c *Config, n int) { c.KeepReleases = n })},
 	{Key: "DEPLOY_DISABLE_ROLLBACK", DefaultDoc: "driver", Doc: "`true` blocks `rollback`; `false` allows it where the driver permits",
 		set: boolSetting(func(c *Config, b bool) { c.DisableRollback = b })},
+	{Key: "DEPLOY_ALLOW_CI_CLEANUP", Default: "false", Doc: "`true` lets `cleanup` run in CI (with `--confirm-domain`); it deletes the site's data",
+		set: boolSetting(func(c *Config, b bool) { c.AllowCICleanup = b })},
 }
 
 // appSetting is DEPLOY_APP, which Parse resolves first to learn the driver's defaults.

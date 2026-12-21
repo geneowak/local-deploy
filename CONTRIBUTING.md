@@ -57,6 +57,7 @@ Generated files have `-update` flags. Re-run them after an intended change and r
 go test ./internal/config -run TestReadmeSettingsTable -update   # README settings table
 go test ./internal/compose -run TestTransform_Golden -update     # generated compose files
 go test ./internal/cli -run TestHelp_Golden -update              # help text
+go test ./internal/cli -run TestReadmeExitCodes -update          # README exit codes
 ```
 
 Fuzz targets live next to the parsers. Run one for a while when you change a parser:

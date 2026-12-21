@@ -24,7 +24,10 @@ import (
 )
 
 // fakeConn is a host with nothing deployed on it.
-type fakeConn struct{ closed bool }
+type fakeConn struct {
+	closed  bool
+	lockErr error // returned by Lock
+}
 
 func (*fakeConn) Run(context.Context, string) (string, error)     { return "", nil }
 func (*fakeConn) RunSudo(context.Context, string) (string, error) { return "", nil }
@@ -46,7 +49,10 @@ func (*fakeConn) DialTCP(context.Context, string) (net.Conn, error) {
 	return nil, errors.New("no network")
 }
 func (*fakeConn) Platform(context.Context) (string, error) { return "linux/amd64", nil }
-func (*fakeConn) Lock(context.Context, string, time.Duration) (deploy.Lock, error) {
+func (c *fakeConn) Lock(context.Context, string, time.Duration) (deploy.Lock, error) {
+	if c.lockErr != nil {
+		return nil, c.lockErr
+	}
 	return nopLock{}, nil
 }
 
@@ -298,10 +304,11 @@ func TestPrompts(t *testing.T) {
 		t.Fatalf("the prompt must go to stderr only (M-12):\nstdout: %q\nstderr: %q", ta.out.String(), ta.err.String())
 	}
 
-	for _, args := range [][]string{{"deploy", "--no-tty"}, {"destroy"}} {
+	for _, args := range [][]string{{"deploy", "--no-tty"}, {"rollback"}} {
 		env := map[string]string{}
-		if args[0] == "destroy" {
-			env["CI"] = "true" // CI=true implies --no-tty
+		if args[0] == "rollback" {
+			env["CI"] = "true" // CI implies --no-tty
+			env["DEPLOY_SSH_KNOWN_HOSTS"] = pinnedHost
 		}
 		err := newTestApp(t, dir, "y\n", env).Run(t.Context(), args)
 		if !errors.Is(err, ui.ErrNotInteractive) || !strings.Contains(ui.Hint(err), "--force") {

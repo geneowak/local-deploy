@@ -57,7 +57,7 @@ func TestDeploy_ReleaseCommandFails(t *testing.T) {
 	e.host.failOn = "run --rm --no-deps"
 
 	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
-	if err == nil || !strings.Contains(err.Error(), "release command failed") || !strings.Contains(ui.Hint(err), "DEPLOY_RELEASE_CMD") {
+	if !errors.Is(err, deploy.ErrRelease) || !strings.Contains(err.Error(), "release command failed") || !strings.Contains(ui.Hint(err), "DEPLOY_RELEASE_CMD") {
 		t.Fatalf("Deploy = %v (hint %q)", err, ui.Hint(err))
 	}
 	unchanged(t, e, s, before)
@@ -95,7 +95,7 @@ func TestDeploy_CrashedSlotFailsFast(t *testing.T) {
 
 			start := time.Now()
 			err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
-			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "HTTP 502") {
+			if !errors.Is(err, deploy.ErrRelease) || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "HTTP 502") {
 				t.Fatalf("Deploy = %v, want %q", err, tc.want)
 			}
 			if d := time.Since(start); d > 10*time.Second {
@@ -124,7 +124,7 @@ func TestDeploy_CutoverFails(t *testing.T) {
 	before := e.host.file(s.Config.AppDeployDir() + "/state.json")
 	e.proxy.siteExists = false // forces ApplySite
 	e.proxy.failApply = true
-	if err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err == nil || !strings.Contains(err.Error(), "nginx -t") {
+	if err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); !errors.Is(err, deploy.ErrRelease) || !strings.Contains(err.Error(), "nginx -t") {
 		t.Fatalf("Deploy = %v", err)
 	}
 	unchanged(t, e, s, before)
@@ -226,13 +226,13 @@ func TestDeploy_RequiredKeysFromTheServer(t *testing.T) {
 
 	// Missing everywhere: refused before anything is built.
 	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
-	if err == nil || !strings.Contains(err.Error(), "APP_KEY") || !strings.Contains(err.Error(), "shared/.env") {
+	if !errors.Is(err, deploy.ErrPreflight) || !strings.Contains(err.Error(), "APP_KEY") || !strings.Contains(err.Error(), "shared/.env") {
 		t.Fatalf("Deploy without APP_KEY = %v", err)
 	}
 	if len(e.docker.builds) != 0 {
 		t.Fatal("a deploy missing a required key built an image")
 	}
-	if err := deploy.Check(t.Context(), e.deps(""), s, deploy.CheckOptions{}); err == nil || !strings.Contains(err.Error(), "APP_KEY") {
+	if err := deploy.Check(t.Context(), e.deps(""), s, deploy.CheckOptions{}); !errors.Is(err, deploy.ErrPreflight) || !strings.Contains(err.Error(), "APP_KEY") {
 		t.Fatalf("Check without APP_KEY = %v", err)
 	}
 

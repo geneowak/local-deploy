@@ -36,8 +36,9 @@ func TestEvaluateRollback(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := deploy.EvaluateRollback(tt.d, tt.disabled, tt.force)
 			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("error = %v, want %q", err, tt.wantErr)
+				refusal := tt.name != "unknown mode"
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || errors.Is(err, deploy.ErrPolicy) != refusal {
+					t.Fatalf("error = %v, want %q (a refusal: %v)", err, tt.wantErr, refusal)
 				}
 				return
 			}
@@ -116,7 +117,7 @@ func TestRollback_UnhealthyPreviousReleaseKeepsTraffic(t *testing.T) {
 	decision, _ := deploy.EvaluateRollback(s.Driver, false, true)
 
 	err := deploy.Rollback(t.Context(), e.deps(""), s, decision)
-	if err == nil || !strings.Contains(err.Error(), "traffic was not moved") {
+	if !errors.Is(err, deploy.ErrRelease) || !strings.Contains(err.Error(), "traffic was not moved") {
 		t.Fatalf("Rollback = %v", err)
 	}
 	if st := mustLoadState(t, e.host, s); st.ActiveSlot != deploy.Green || len(e.proxy.switched) != 0 {
@@ -136,7 +137,7 @@ func TestRollback_Refusals(t *testing.T) {
 		t.Fatalf("rollback without state = %v", err)
 	}
 	mustSaveState(t, e.host, s, activeState(s))
-	if err := deploy.Rollback(t.Context(), e.deps(""), s, decision); err == nil || !strings.Contains(err.Error(), "no previous release") {
+	if err := deploy.Rollback(t.Context(), e.deps(""), s, decision); !errors.Is(err, deploy.ErrPreflight) || !strings.Contains(err.Error(), "no previous release") {
 		t.Fatalf("rollback without a previous release = %v", err)
 	}
 }

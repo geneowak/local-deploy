@@ -105,6 +105,7 @@ type Config struct {
 
 	KeepReleases    int
 	DisableRollback bool
+	AllowCICleanup  bool   // cleanup may run in CI
 	TransferMode    string // "stream" or "file"
 }
 

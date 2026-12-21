@@ -22,9 +22,8 @@ import (
 // -ldflags "-X github.com/geneowak/local-deploy/internal/cli.version=v1.2.3".
 var version string
 
-func (a *App) newRoot() *cobra.Command {
-	inv := &invocation{App: a}
-	ci, _ := a.LookupEnv("CI")
+func (a *App) newRoot() (*invocation, *cobra.Command) {
+	inv := &invocation{App: a, ci: ciProvider(a.LookupEnv)}
 	root := &cobra.Command{
 		Use:   "local-deploy",
 		Short: "Zero-downtime Docker Compose deploys from your machine to a server over SSH",
@@ -46,13 +45,13 @@ Never commit these files: they hold server details and secrets.`,
 	f.StringVarP(&inv.env, "env", "e", "", "environment: loads .env.deploy.<env>")
 	f.StringVarP(&inv.configFile, "config", "c", "", "env file to load instead of .env.deploy.<env>")
 	f.BoolVarP(&inv.verbose, "verbose", "v", false, "stream docker build output")
-	f.BoolVar(&inv.noTTY, "no-tty", ci == "true", "never prompt; plain output (default when CI=true)")
+	f.BoolVar(&inv.noTTY, "no-tty", inv.ci != "", "never prompt; plain output (default in CI)")
 	// Pipelines queue behind each other; people at a terminal would rather know at once.
 	lockWait := time.Duration(0)
-	if ci == "true" {
+	if inv.ci != "" {
 		lockWait = 10 * time.Minute
 	}
-	f.DurationVar(&inv.lockTimeout, "lock-timeout", lockWait, "wait this long for another operation on the site to finish (10m when CI=true)")
+	f.DurationVar(&inv.lockTimeout, "lock-timeout", lockWait, "wait this long for another operation on the site to finish (10m in CI)")
 
 	root.AddGroup(&cobra.Group{ID: "project", Title: "Project:"}, &cobra.Group{ID: "server", Title: "Server:"})
 	for _, c := range []*cobra.Command{inv.setupCmd(), inv.driversCmd()} {
@@ -67,7 +66,7 @@ Never commit these files: they hold server details and secrets.`,
 		root.AddCommand(c)
 	}
 	root.AddCommand(inv.versionCmd())
-	return root
+	return inv, root
 }
 
 func (inv *invocation) setupCmd() *cobra.Command {
@@ -189,11 +188,15 @@ func (inv *invocation) checkCmd() *cobra.Command {
 
 func (inv *invocation) initCmd() *cobra.Command {
 	var opts deploy.InitOptions
+	var allowCI bool
 	c := &cobra.Command{
 		Use:   "init",
 		Short: "Prepare the server: Docker, nginx, Certbot, firewall and the site directory",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
+			if err := inv.allowInCI("init", allowCI); err != nil {
+				return err
+			}
 			s, err := inv.site(c.Context(), overrides(c, map[string]string{"ufw": "DEPLOY_UFW"}))
 			if err != nil {
 				return err
@@ -204,6 +207,7 @@ func (inv *invocation) initCmd() *cobra.Command {
 	c.Flags().BoolVar(&opts.Force, "force", false, "do not ask for confirmation")
 	c.Flags().Bool("ufw", true, "enable the UFW firewall, allowing SSH, 80 and 443 (--ufw=false to skip)")
 	c.Flags().BoolVar(&opts.NoHelper, "no-helper", false, "do not install the privileged helper; deploys then need sudo (DEPLOY_PRIVILEGE=sudo)")
+	c.Flags().BoolVar(&allowCI, "allow-ci", false, "run in CI, which init refuses by default")
 	return c
 }
 
@@ -293,11 +297,15 @@ func (inv *invocation) rollbackCmd() *cobra.Command {
 
 func (inv *invocation) sslCmd() *cobra.Command {
 	var opts deploy.SSLOptions
+	var allowCI bool
 	c := &cobra.Command{
 		Use:   "ssl",
 		Short: "Get a Let's Encrypt certificate and serve the site over HTTPS",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
+			if err := inv.allowInCI("ssl", allowCI); err != nil {
+				return err
+			}
 			s, err := inv.site(c.Context(), overrides(c, map[string]string{"email": "DEPLOY_SSL_EMAIL"}))
 			if err != nil {
 				return err
@@ -307,6 +315,7 @@ func (inv *invocation) sslCmd() *cobra.Command {
 	}
 	c.Flags().BoolVar(&opts.Force, "force", false, "do not ask for confirmation")
 	c.Flags().String("email", "", "Let's Encrypt account email")
+	c.Flags().BoolVar(&allowCI, "allow-ci", false, "run in CI, which ssl refuses by default")
 	return c
 }
 
@@ -347,10 +356,14 @@ func (inv *invocation) destroyCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := inv.confirmDomainInCI("destroy", s, opts.ConfirmDomain); err != nil {
+				return err
+			}
 			return inv.remote(c.Context(), s, func(d deploy.Deps) error { return deploy.Destroy(c.Context(), d, s, opts) })
 		},
 	}
 	c.Flags().BoolVar(&opts.Force, "force", false, "do not ask to type the domain")
+	c.Flags().StringVar(&opts.ConfirmDomain, "confirm-domain", "", "the site's domain, instead of typing it; required in CI")
 	return c
 }
 
@@ -365,9 +378,17 @@ func (inv *invocation) cleanupCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := inv.confirmDomainInCI("cleanup", s, opts.ConfirmDomain); err != nil {
+				return err
+			}
+			if inv.ci != "" && !s.Config.AllowCICleanup {
+				return deploy.Refused(ui.WithHint(errors.New("`cleanup` deletes the site's data and does not run in CI by default"),
+					"set DEPLOY_ALLOW_CI_CLEANUP=true in the env file, or run it from your machine"))
+			}
 			return inv.remote(c.Context(), s, func(d deploy.Deps) error { return deploy.Cleanup(c.Context(), d, s, opts) })
 		},
 	}
 	c.Flags().BoolVar(&opts.Force, "force", false, "do not ask to type the domain")
+	c.Flags().StringVar(&opts.ConfirmDomain, "confirm-domain", "", "the site's domain, instead of typing it; required in CI")
 	return c
 }

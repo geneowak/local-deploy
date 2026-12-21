@@ -25,19 +25,19 @@ type RollbackDecision struct {
 func EvaluateRollback(d *driver.Driver, disabled, force bool) (RollbackDecision, error) {
 	switch d.Rollback.Mode {
 	case driver.RollbackForbidden:
-		return RollbackDecision{}, ui.WithHint(
+		return RollbackDecision{}, Refused(ui.WithHint(
 			fmt.Errorf("rollback is not available for %s apps: %s", d.Name, d.Rollback.Reason),
-			"deploy a fix forward instead")
+			"deploy a fix forward instead"))
 	case driver.RollbackGuarded:
 		if disabled {
-			return RollbackDecision{}, ui.WithHint(
+			return RollbackDecision{}, Refused(ui.WithHint(
 				fmt.Errorf("rollback is off by default for %s apps: %s", d.Name, d.Rollback.Reason),
-				"if every release works with the previous release's database schema, set DEPLOY_DISABLE_ROLLBACK=false and pass --force; otherwise deploy a fix forward")
+				"if every release works with the previous release's database schema, set DEPLOY_DISABLE_ROLLBACK=false and pass --force; otherwise deploy a fix forward"))
 		}
 		if !force {
-			return RollbackDecision{}, ui.WithHint(
+			return RollbackDecision{}, Refused(ui.WithHint(
 				errors.New("rollback with DEPLOY_DISABLE_ROLLBACK=false needs --force"),
-				"--force acknowledges the database migration risk")
+				"--force acknowledges the database migration risk"))
 		}
 		return RollbackDecision{
 			ConfirmMigration: true,
@@ -46,9 +46,9 @@ func EvaluateRollback(d *driver.Driver, disabled, force bool) (RollbackDecision,
 		}, nil
 	case driver.RollbackAllowed:
 		if disabled {
-			return RollbackDecision{}, ui.WithHint(
+			return RollbackDecision{}, Refused(ui.WithHint(
 				errors.New("rollback is disabled by DEPLOY_DISABLE_ROLLBACK=true"),
-				"deploy a fix forward instead")
+				"deploy a fix forward instead"))
 		}
 		return RollbackDecision{ConfirmStandard: !force, evaluated: true}, nil
 	default:
@@ -92,10 +92,10 @@ func Rollback(ctx context.Context, d Deps, s Site, decision RollbackDecision) er
 		return err
 	}
 	if st.Status != StatusActive {
-		return fmt.Errorf("%s has no active release to roll back", cfg.Domain)
+		return mark(ErrPreflight, fmt.Errorf("%s has no active release to roll back", cfg.Domain))
 	}
 	if st.PreviousSlot == "" || st.PreviousImage == "" {
-		return ui.WithHint(fmt.Errorf("%s has no previous release", cfg.Domain), "deploy forward instead")
+		return mark(ErrPreflight, ui.WithHint(fmt.Errorf("%s has no previous release", cfg.Domain), "deploy forward instead"))
 	}
 
 	slot, image := st.PreviousSlot, st.PreviousImage
@@ -109,7 +109,7 @@ func Rollback(ctx context.Context, d Deps, s Site, decision RollbackDecision) er
 	latency, err := PollHealth(ctx, h.DialTCP, healthOptions(cfg, port))
 	if err != nil {
 		_, _ = h.Run(context.WithoutCancel(ctx), slotCompose.String("stop", slot.Service())+" >/dev/null 2>&1")
-		return fmt.Errorf("the previous release is unhealthy; traffic was not moved: %w", err)
+		return mark(ErrRelease, fmt.Errorf("the previous release is unhealthy; traffic was not moved: %w", err))
 	}
 	con.Successf("%s is healthy (%s)", slot.Service(), latency.Round(time.Millisecond))
 

@@ -16,7 +16,7 @@ func TestDeploy_RequiresInit(t *testing.T) {
 	s := scaffoldSite(t, "spa")
 	e := newEnv()
 	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
-	if err == nil || !strings.Contains(err.Error(), "not set up") || !strings.Contains(ui.Hint(err), "init") {
+	if !errors.Is(err, deploy.ErrPreflight) || !strings.Contains(err.Error(), "not set up") || !strings.Contains(ui.Hint(err), "init") {
 		t.Fatalf("Deploy before init = %v (hint %q)", err, ui.Hint(err))
 	}
 	if len(e.docker.builds) != 0 {

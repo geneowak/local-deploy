@@ -322,6 +322,9 @@ func (p *project) writeEnv(t *testing.T) {
 	writeFile(t, filepath.Join(p.dir, ".env.deploy.e2e"), b.String(), 0o600)
 }
 
+// ciVars are the variables by which local-deploy detects CI.
+var ciVars = []string{"CI", "GITHUB_ACTIONS", "GITLAB_CI"}
+
 // withSudo passes the sudo password in the process environment, as a CI secret would.
 var withSudo = []string{"DEPLOY_SUDO_PASSWORD=" + sudoPassword}
 
@@ -329,8 +332,11 @@ func (p *project) command(ctx context.Context, t *testing.T, extraEnv []string, 
 	p.writeEnv(t)
 	cmd := exec.CommandContext(ctx, p.bin, append(args, "-e", "e2e")...)
 	cmd.Dir = p.dir
+	// The run starts from the local workflow: no credentials and no CI in the environment,
+	// even when the test itself runs in CI. Steps that model CI add them back.
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "DEPLOY_") {
+		name, _, _ := strings.Cut(kv, "=")
+		if !strings.HasPrefix(name, "DEPLOY_") && !slices.Contains(ciVars, name) {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}

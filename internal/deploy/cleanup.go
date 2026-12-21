@@ -12,7 +12,8 @@ import (
 
 // CleanupOptions are the command-line options of `cleanup`.
 type CleanupOptions struct {
-	Force bool // skip typing the domain
+	Force         bool   // skip typing the domain
+	ConfirmDomain string // the domain, typed in advance; it must match
 }
 
 // Cleanup permanently deletes what Destroy kept: Docker volumes, the certificates and the
@@ -30,7 +31,7 @@ func Cleanup(ctx context.Context, d Deps, s Site, opts CleanupOptions) error {
 	}
 	defer held.Release()
 	if err := checkDestroyed(ctx, d, s); err != nil {
-		return err
+		return mark(ErrPreflight, err)
 	}
 
 	warning := strings.Join([]string{
@@ -40,7 +41,7 @@ func Cleanup(ctx context.Context, d Deps, s Site, opts CleanupOptions) error {
 		fmt.Sprintf("  - the TLS certificates for %s", cfg.Domain),
 		"It cannot be undone.",
 	}, "\n")
-	if err := confirmTyped(d, s, opts.Force, warning); err != nil {
+	if err := confirmTyped(d, s, opts.Force, opts.ConfirmDomain, warning); err != nil {
 		return err
 	}
 

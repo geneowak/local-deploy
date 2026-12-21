@@ -137,20 +137,21 @@ func SaveState(ctx context.Context, h Host, siteDir string, st *State) error {
 
 // loadSite loads the site's state and checks that it belongs to this env file: the same
 // domain (C-03) and the same app driver (H-08). A site without state needs `init` (Q-17).
+// These failures are marked ErrPreflight.
 func loadSite(ctx context.Context, h Host, s Site) (*State, error) {
 	st, err := LoadState(ctx, h, s.dir())
 	if err != nil {
 		return nil, err
 	}
 	if st == nil {
-		return nil, ui.WithHint(fmt.Errorf("%s is not set up on %s", s.Config.Domain, s.Config.Host), "run `local-deploy init` first")
+		return nil, mark(ErrPreflight, ui.WithHint(fmt.Errorf("%s is not set up on %s", s.Config.Domain, s.Config.Host), "run `local-deploy init` first"))
 	}
 	if err := st.belongsTo(s); err != nil {
-		return nil, err
+		return nil, mark(ErrPreflight, err)
 	}
 	if st.AppType != s.Driver.Name {
-		return nil, ui.WithHint(fmt.Errorf("%s was set up as a %s app, but DEPLOY_APP is %s", s.Config.Domain, st.AppType, s.Driver.Name),
-			"to switch the app driver, run `local-deploy init` again")
+		return nil, mark(ErrPreflight, ui.WithHint(fmt.Errorf("%s was set up as a %s app, but DEPLOY_APP is %s", s.Config.Domain, st.AppType, s.Driver.Name),
+			"to switch the app driver, run `local-deploy init` again"))
 	}
 	return st, nil
 }

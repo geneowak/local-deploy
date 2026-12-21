@@ -9,7 +9,8 @@ import (
 
 // DestroyOptions are the command-line options of `destroy`.
 type DestroyOptions struct {
-	Force bool // skip typing the domain
+	Force         bool   // skip typing the domain
+	ConfirmDomain string // the domain, typed in advance; it must match
 }
 
 // Destroy takes the site offline, recoverably. It removes the site's containers, compose
@@ -23,7 +24,7 @@ func Destroy(ctx context.Context, d Deps, s Site, opts DestroyOptions) error {
 		"  Kept:    Docker volumes, data/, shared/.env, state.json and the TLS certificates.",
 		"  `local-deploy deploy` restores the site; `local-deploy cleanup` deletes what is kept.",
 	}, "\n")
-	if err := confirmTyped(d, s, opts.Force, warning); err != nil {
+	if err := confirmTyped(d, s, opts.Force, opts.ConfirmDomain, warning); err != nil {
 		return err
 	}
 
