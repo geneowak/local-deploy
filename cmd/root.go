@@ -10,10 +10,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/geneowak/local-deploy/internal/config"
+	"github.com/geneowak/local-deploy/internal/driver"
 	"github.com/geneowak/local-deploy/internal/drivers"
-	_ "github.com/geneowak/local-deploy/internal/drivers/go"
-	_ "github.com/geneowak/local-deploy/internal/drivers/laravel"
-	_ "github.com/geneowak/local-deploy/internal/drivers/spa"
+	"github.com/geneowak/local-deploy/internal/server"
 )
 
 var (
@@ -94,7 +93,7 @@ func (o overrides) settings() map[string]string {
 }
 
 // LoadDeployConfig loads and validates the target env file for the given driver and CLI overrides.
-func (g *GlobalOptions) LoadDeployConfig(driver drivers.AppDriver, o overrides) (*config.Config, map[string]string, string, error) {
+func (g *GlobalOptions) LoadDeployConfig(driver *driver.Driver, o overrides) (*config.Config, map[string]string, string, error) {
 	projectDir, err := g.ResolveProjectDir()
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("resolve working directory: %w", err)
@@ -104,8 +103,8 @@ func (g *GlobalOptions) LoadDeployConfig(driver drivers.AppDriver, o overrides) 
 		return nil, nil, "", err
 	}
 	settings := o.settings()
-	settings["DEPLOY_APP"] = driver.Name() // the app type still comes from the command in this CLI version
-	f, err := config.Load(context.Background(), envPath, config.Options{Defaults: driver.Defaults(), Overrides: settings})
+	settings["DEPLOY_APP"] = driver.Name // the app type still comes from the command in this CLI version
+	f, err := config.Load(context.Background(), envPath, config.Options{Defaults: server.ConfigDefaults(driver), Overrides: settings})
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -163,7 +162,7 @@ func NewRootCommand(opts *GlobalOptions, handlers CommandHandlers) *cobra.Comman
 		},
 	})
 
-	for _, drv := range drivers.All() {
+	for _, drv := range drivers.Builtin {
 		rootCmd.AddCommand(buildAppCommand(drv, opts, handlers))
 	}
 

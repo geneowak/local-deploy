@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os/exec"
 	"path"
@@ -24,6 +25,7 @@ type HostClient interface {
 	Run(ctx context.Context, command string) (string, error)
 	RunSudo(ctx context.Context, command string) (string, error)
 	RunStreaming(ctx context.Context, command string, stdin io.Reader, stdout, stderr io.Writer) error
+	WriteFile(ctx context.Context, name string, data []byte, perm fs.FileMode) error
 	DialTCP(ctx context.Context, addr string) (net.Conn, error)
 	DetectRemoteArch(ctx context.Context) (string, error)
 	AcquireLock(ctx context.Context, lockFilePath string) (LockHandle, error)
@@ -37,6 +39,10 @@ type transportAdapter struct {
 
 func (a transportAdapter) AcquireLock(ctx context.Context, lockFilePath string) (LockHandle, error) {
 	return a.Client.AcquireLock(ctx, lockFilePath)
+}
+
+func (a transportAdapter) WriteFile(ctx context.Context, name string, data []byte, perm fs.FileMode) error {
+	return WriteRemoteFile(ctx, a, name, data, fmt.Sprintf("%04o", perm.Perm()))
 }
 
 // WrapTransport adapts *transport.Client to HostClient.

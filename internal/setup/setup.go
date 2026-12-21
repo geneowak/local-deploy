@@ -12,18 +12,17 @@ import (
 	"strings"
 
 	"github.com/geneowak/local-deploy/internal/config"
-	"github.com/geneowak/local-deploy/internal/drivers"
+	"github.com/geneowak/local-deploy/internal/driver"
 	"github.com/geneowak/local-deploy/internal/ui"
 )
 
 // Options configures a `local-deploy <app> setup` scaffolding run.
 type Options struct {
-	Driver           drivers.AppDriver
+	Driver           *driver.Driver
 	ProjectDir       string
 	Force            bool
-	WithNginx        bool
-	NginxTemplateDir string
-	WebServer        string
+	WithNginx        bool   // also copy the driver's nginx templates, for editing
+	NginxTemplateDir string // where WithNginx copies them; default .deploy/nginx
 	ConfirmOverwrite func(conflicts []string) (bool, error)
 }
 
@@ -54,24 +53,15 @@ func Run(opts Options) (Result, error) {
 	if nginxDir == "" {
 		nginxDir = config.DefaultNginxTemplateDir
 	}
-	webServer := strings.TrimSpace(opts.WebServer)
-	if webServer == "" {
-		webServer = config.DefaultWebServer
-	}
-
-	planned, err := collectFiles(opts.Driver.ExampleFS(), "", opts.ProjectDir)
+	planned, err := collectFiles(opts.Driver.Scaffold, "", opts.ProjectDir)
 	if err != nil {
-		return Result{}, fmt.Errorf("collect %s example files: %w", opts.Driver.Name(), err)
+		return Result{}, fmt.Errorf("collect %s scaffold files: %w", opts.Driver.Name, err)
 	}
 
 	if opts.WithNginx {
-		proxyFS, err := opts.Driver.ProxyTemplates(webServer)
+		nginxFiles, err := collectFiles(opts.Driver.Templates, filepath.ToSlash(nginxDir), opts.ProjectDir)
 		if err != nil {
-			return Result{}, fmt.Errorf("load %s %s templates: %w", opts.Driver.Name(), webServer, err)
-		}
-		nginxFiles, err := collectFiles(proxyFS, filepath.ToSlash(nginxDir), opts.ProjectDir)
-		if err != nil {
-			return Result{}, fmt.Errorf("collect %s %s templates: %w", opts.Driver.Name(), webServer, err)
+			return Result{}, fmt.Errorf("collect %s nginx templates: %w", opts.Driver.Name, err)
 		}
 		planned = append(planned, nginxFiles...)
 	}

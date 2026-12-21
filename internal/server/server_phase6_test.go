@@ -18,9 +18,9 @@ import (
 )
 
 func TestRollback_PoliciesAndSidecarSync(t *testing.T) {
-	laravelDrv, _ := drivers.Get("laravel")
-	goDrv, _ := drivers.Get("go")
-	spaDrv, _ := drivers.Get("spa")
+	laravelDrv, _ := drivers.Lookup("laravel")
+	goDrv, _ := drivers.Lookup("go")
+	spaDrv, _ := drivers.Lookup("spa")
 
 	cli := newFakeHostClient()
 	revProxy := &fakeReverseProxy{siteExists: true, active: true}
@@ -81,7 +81,7 @@ func TestRollback_PoliciesAndSidecarSync(t *testing.T) {
 		Console: ui.NewConsole(&warnBuf, true),
 		In:      strings.NewReader("n\n"),
 	})
-	if !errors.Is(err, ui.ErrAborted) || !strings.Contains(warnBuf.String(), "database migrations") {
+	if !errors.Is(err, ui.ErrAborted) || !strings.Contains(warnBuf.String(), "migrated its database") {
 		t.Fatalf("expected migration warning + ErrAborted, got err=%v output=%q", err, warnBuf.String())
 	}
 
@@ -132,7 +132,7 @@ func TestRollback_PoliciesAndSidecarSync(t *testing.T) {
 	if err != nil || stAfter.ActiveSlot != "blue" || stAfter.ActiveImage != "api-example-com-app:v1" || stAfter.PreviousSlot != "green" {
 		t.Fatalf("unexpected state after rollback: %+v, err=%v", stAfter, err)
 	}
-	if len(revProxy.switchCalls) != 1 || revProxy.switchCalls[0].ActivePort != 8080 {
+	if len(revProxy.switchCalls) != 1 || revProxy.switchCalls[0].Port != 8080 {
 		t.Fatalf("expected upstream switch to port 8080, got: %+v", revProxy.switchCalls)
 	}
 	joinedCmds := strings.Join(cli.cmds, "\n")
@@ -263,7 +263,7 @@ func TestDestroyRedeployRecoveryAndCleanupGuards(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("recovery deploy after destroy failed: %v", err)
 	}
-	if !revProxy.siteExists || len(revProxy.setupCalls) == 0 || !revProxy.setupCalls[len(revProxy.setupCalls)-1].EnableSSL {
+	if !revProxy.siteExists || len(revProxy.setupCalls) == 0 || !revProxy.setupCalls[len(revProxy.setupCalls)-1].TLS {
 		t.Fatalf("expected recovery deploy to restore HTTPS Nginx site, setupCalls=%+v", revProxy.setupCalls)
 	}
 

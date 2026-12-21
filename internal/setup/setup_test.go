@@ -8,16 +8,13 @@ import (
 	"testing"
 
 	"github.com/geneowak/local-deploy/internal/drivers"
-	_ "github.com/geneowak/local-deploy/internal/drivers/go"
-	_ "github.com/geneowak/local-deploy/internal/drivers/laravel"
-	_ "github.com/geneowak/local-deploy/internal/drivers/spa"
 	"github.com/geneowak/local-deploy/internal/setup"
 	"github.com/geneowak/local-deploy/internal/ui"
 )
 
 func TestSetupRun_AllDriversIntoCleanDirAndExecutableBits(t *testing.T) {
-	for _, drv := range drivers.All() {
-		t.Run(drv.Name(), func(t *testing.T) {
+	for _, drv := range drivers.Builtin {
+		t.Run(drv.Name, func(t *testing.T) {
 			dir := t.TempDir()
 
 			res, err := setup.Run(setup.Options{
@@ -26,7 +23,7 @@ func TestSetupRun_AllDriversIntoCleanDirAndExecutableBits(t *testing.T) {
 				WithNginx:  true,
 			})
 			if err != nil {
-				t.Fatalf("setup.Run(%s) failed: %v", drv.Name(), err)
+				t.Fatalf("setup.Run(%s) failed: %v", drv.Name, err)
 			}
 			if !res.GitignoreUpdated || len(res.WrittenFiles) == 0 {
 				t.Fatalf("unexpected setup result: %+v", res)
@@ -41,7 +38,7 @@ func TestSetupRun_AllDriversIntoCleanDirAndExecutableBits(t *testing.T) {
 			}
 
 			// Verify Laravel start-container preserves executable 0755 permissions.
-			if drv.Name() == "laravel" {
+			if drv.Name == "laravel" {
 				info, err := os.Stat(filepath.Join(dir, "docker", "start-container"))
 				if err != nil {
 					t.Fatalf("stat start-container: %v", err)
@@ -63,7 +60,7 @@ func TestSetupRun_AllDriversIntoCleanDirAndExecutableBits(t *testing.T) {
 }
 
 func TestSetupRun_ConflictHandlingAndForceConfirmation(t *testing.T) {
-	drv, _ := drivers.Get("laravel")
+	drv, _ := drivers.Lookup("laravel")
 	dir := t.TempDir()
 
 	existingPath := filepath.Join(dir, "Dockerfile")
@@ -137,7 +134,7 @@ func TestSetupRun_ValidationErrors(t *testing.T) {
 	if _, err := setup.Run(setup.Options{}); err == nil {
 		t.Fatal("expected missing driver error")
 	}
-	drv, _ := drivers.Get("spa")
+	drv, _ := drivers.Lookup("spa")
 	if _, err := setup.Run(setup.Options{Driver: drv}); err == nil {
 		t.Fatal("expected missing project dir error")
 	}

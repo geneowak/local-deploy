@@ -12,7 +12,7 @@ import (
 
 	"github.com/geneowak/local-deploy/internal/compose"
 	"github.com/geneowak/local-deploy/internal/config"
-	"github.com/geneowak/local-deploy/internal/drivers"
+	"github.com/geneowak/local-deploy/internal/driver"
 	"github.com/geneowak/local-deploy/internal/proxy"
 	"github.com/geneowak/local-deploy/internal/transport"
 	"github.com/geneowak/local-deploy/internal/ui"
@@ -20,12 +20,12 @@ import (
 
 // InitOptions configures idempotent server provisioning for `local-deploy <app> init`.
 type InitOptions struct {
-	Driver     drivers.AppDriver
+	Driver     *driver.Driver
 	Config     *config.Config
 	AppEnv     map[string]string
 	ProjectDir string
 	Client     HostClient
-	Proxy      proxy.ReverseProxy
+	Proxy      proxy.Proxy
 	Console    *ui.Console
 	In         io.Reader
 	NoTTY      bool
@@ -41,11 +41,7 @@ func RunInit(ctx context.Context, opts InitOptions) error {
 	}
 	revProxy := opts.Proxy
 	if revProxy == nil {
-		var err error
-		revProxy, err = proxy.New(opts.Config.WebServer)
-		if err != nil {
-			return err
-		}
+		revProxy = proxy.NewNginx(opts.Client)
 	}
 
 	if !opts.Config.Force {
@@ -76,11 +72,11 @@ func RunInit(ctx context.Context, opts InitOptions) error {
 	}
 	con.Successf("Docker Engine and group membership ready")
 
-	con.Stepf("Ensuring %s and Certbot are installed", revProxy.Name())
-	if err := revProxy.Install(ctx, opts.Client, opts.Config); err != nil {
+	con.Stepf("Ensuring %s and Certbot are installed", "nginx")
+	if err := revProxy.Install(ctx); err != nil {
 		return err
 	}
-	con.Successf("Host reverse proxy (%s) ready", revProxy.Name())
+	con.Successf("Host reverse proxy (%s) ready", "nginx")
 
 	if opts.Config.UFW {
 		con.Stepf("Configuring UFW firewall rules (ports %d, 80, 443)", opts.Config.Port)
@@ -92,21 +88,23 @@ func RunInit(ctx context.Context, opts InitOptions) error {
 
 	appDir := opts.Config.AppDeployDir()
 	con.Stepf("Preparing deployment directories under %s", appDir)
-	prepCmd := fmt.Sprintf(
-		"mkdir -p %s %s && chown -R %s:%s %s && chmod 0700 %s",
-		transport.ShellQuote(path.Join(appDir, "shared")),
-		transport.ShellQuote(path.Join(appDir, "data")),
-		transport.ShellQuote(opts.Config.User),
-		transport.ShellQuote(opts.Config.User),
-		transport.ShellQuote(appDir),
-		transport.ShellQuote(path.Join(appDir, "shared")),
-	)
+	// The site directory and its top-level directories belong to the deploy user. Ownership is
+	// set on these directories only, never recursively, so files that containers created under
+	// data/ keep their owners (H-04).
+	dirs := []string{appDir, path.Join(appDir, "shared"), path.Join(appDir, "data"), path.Join(appDir, ".nginx-staging")}
+	quoted := make([]string, len(dirs))
+	for i, d := range dirs {
+		quoted[i] = transport.ShellQuote(d)
+	}
+	owner := transport.ShellQuote(opts.Config.User)
+	prepCmd := fmt.Sprintf("mkdir -p %[1]s && chown %[2]s:%[2]s %[1]s && chmod 0700 %[3]s %[4]s",
+		strings.Join(quoted, " "), owner, quoted[1], quoted[3])
 	if _, err := opts.Client.RunSudo(ctx, prepCmd); err != nil {
 		return fmt.Errorf("prepare deployment directories: %w", err)
 	}
 
 	bindPaths := inspectOptionalLocalComposeBinds(ctx, opts.Config, opts.AppEnv, opts.ProjectDir)
-	if err := opts.Driver.PrepareServer(ctx, opts.Client, opts.Config, opts.AppEnv, bindPaths); err != nil {
+	if err := preparePaths(ctx, opts.Client, opts.Config, hostPaths(opts.Driver, bindPaths)); err != nil {
 		return err
 	}
 
@@ -120,7 +118,7 @@ func RunInit(ctx context.Context, opts InitOptions) error {
 	}
 
 	st := &State{
-		AppType:         opts.Driver.Name(),
+		AppType:         opts.Driver.Name,
 		WebServer:       opts.Config.WebServer,
 		Status:          StatusInitialized,
 		Domain:          opts.Config.Domain,
@@ -148,9 +146,9 @@ func RunInit(ctx context.Context, opts InitOptions) error {
 		return err
 	}
 
-	con.Stepf("Writing initial %s configuration for %s (upstream port %d)", revProxy.Name(), opts.Config.Domain, activePort)
-	site := buildSiteConfig(opts.Driver, opts.Config, opts.ProjectDir, activePort, st.SSLEnabled)
-	if err := revProxy.SetupSite(ctx, opts.Client, site); err != nil {
+	con.Stepf("Writing initial %s configuration for %s (upstream port %d)", "nginx", opts.Config.Domain, activePort)
+	site := proxySite(opts.Config, Templates(opts.Driver, opts.Config, opts.ProjectDir), activePort, st.SSLEnabled)
+	if err := revProxy.ApplySite(ctx, site); err != nil {
 		return err
 	}
 

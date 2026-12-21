@@ -10,20 +10,20 @@ import (
 
 	"github.com/geneowak/local-deploy/internal/compose"
 	"github.com/geneowak/local-deploy/internal/config"
-	"github.com/geneowak/local-deploy/internal/drivers"
+	"github.com/geneowak/local-deploy/internal/driver"
 	"github.com/geneowak/local-deploy/internal/proxy"
 	"github.com/geneowak/local-deploy/internal/ui"
 )
 
 // CheckOptions configures a read-only pre-flight `check` audit.
 type CheckOptions struct {
-	Driver      drivers.AppDriver
+	Driver      *driver.Driver
 	Config      *config.Config
 	AppEnv      map[string]string
 	ProjectDir  string
 	LocalDocker LocalDocker
 	Client      HostClient
-	Proxy       proxy.ReverseProxy
+	Proxy       proxy.Proxy
 	Console     *ui.Console
 }
 
@@ -36,11 +36,10 @@ type localValidationArtifacts struct {
 
 func validateLocalProject(
 	ctx context.Context,
-	drv drivers.AppDriver,
+	drv *driver.Driver,
 	cfg *config.Config,
 	appEnv map[string]string,
 	projectDir string,
-	revProxy proxy.ReverseProxy,
 	con *ui.Console,
 ) (localValidationArtifacts, error) {
 	var out localValidationArtifacts
@@ -52,7 +51,7 @@ func validateLocalProject(
 	}
 	out.dockerfileContent = string(dfBytes)
 
-	buildArgs, buildWarnings, err := drv.ExtractBuildArgs(appEnv, cfg.BuildArgs, out.dockerfileContent)
+	buildArgs, buildWarnings, err := drv.BuildArgs(ctx, projectDir, appEnv, cfg.BuildArgs, out.dockerfileContent)
 	if err != nil {
 		return out, err
 	}
@@ -82,7 +81,7 @@ func validateLocalProject(
 		con.Warnf("%s", w)
 	}
 
-	drvWarnings, err := drv.ValidateConfig(cfg, appEnv, projectDir)
+	drvWarnings, err := drv.Validate(appEnv)
 	if err != nil {
 		return out, err
 	}
@@ -90,8 +89,8 @@ func validateLocalProject(
 		con.Warnf("%s", w)
 	}
 
-	if err := revProxy.ValidateTemplates(buildSiteConfig(drv, cfg, projectDir, 8080, false)); err != nil {
-		return out, fmt.Errorf("validate %s templates: %w", revProxy.Name(), err)
+	if err := proxy.ValidateTemplates(proxySite(cfg, Templates(drv, cfg, projectDir), 8080, false)); err != nil {
+		return out, fmt.Errorf("validate nginx templates: %w", err)
 	}
 
 	return out, nil
@@ -117,23 +116,6 @@ func resolvePlatformAgainstHost(ctx context.Context, client HostClient, configur
 	return configured, nil
 }
 
-func buildSiteConfig(drv drivers.AppDriver, cfg *config.Config, projectDir string, activePort int, enableSSL bool) proxy.SiteConfig {
-	return proxy.SiteConfig{
-		Driver:            drv,
-		ProjectDir:        projectDir,
-		NginxTemplateDir:  cfg.NginxTemplateDir,
-		Domain:            cfg.Domain,
-		SanitizedDomain:   cfg.SanitizedDomain,
-		DomainAliases:     cfg.DomainAliases,
-		RedirectAliases:   cfg.RedirectAliases,
-		ActivePort:        activePort,
-		HealthPath:        cfg.HealthPath,
-		ClientMaxBodySize: cfg.ClientMaxBodySize,
-		SSLEmail:          cfg.SSLEmail,
-		EnableSSL:         enableSSL,
-	}
-}
-
 // RunCheck performs a read-only audit of local project files, build-arg parity, Compose port safety,
 // local Docker daemon reachability, SSH connectivity, remote CPU architecture, sudo access,
 // remote Docker/proxy readiness, and multi-site port/domain conflicts.
@@ -144,19 +126,15 @@ func RunCheck(ctx context.Context, opts CheckOptions) error {
 	}
 	revProxy := opts.Proxy
 	if revProxy == nil {
-		var err error
-		revProxy, err = proxy.New(opts.Config.WebServer)
-		if err != nil {
-			return err
-		}
+		revProxy = proxy.NewNginx(opts.Client)
 	}
 	localDocker := opts.LocalDocker
 	if localDocker == nil {
 		localDocker = CLILocalDocker{}
 	}
 
-	con.Stepf("Validating local project files, build args, Compose schema, and %s templates", revProxy.Name())
-	artifacts, err := validateLocalProject(ctx, opts.Driver, opts.Config, opts.AppEnv, opts.ProjectDir, revProxy, con)
+	con.Stepf("Validating local project files, build args, Compose schema, and %s templates", "nginx")
+	artifacts, err := validateLocalProject(ctx, opts.Driver, opts.Config, opts.AppEnv, opts.ProjectDir, con)
 	if err != nil {
 		return err
 	}
@@ -182,17 +160,17 @@ func RunCheck(ctx context.Context, opts CheckOptions) error {
 	}
 	con.Successf("SSH and sudo verified (target build platform: %s)", resolvedArch)
 
-	con.Stepf("Checking remote Docker Compose and %s readiness", revProxy.Name())
+	con.Stepf("Checking remote Docker Compose and %s readiness", "nginx")
 	if out, err := opts.Client.Run(ctx, "docker compose version"); err != nil {
 		return fmt.Errorf(
 			"remote Docker Compose is not ready (%w); run `local-deploy %s init` first",
-			err, opts.Driver.Name(),
+			err, opts.Driver.Name,
 		)
 	} else {
 		con.Infof("%s", strings.TrimSpace(out))
 	}
 
-	proxyStatus, err := revProxy.CheckStatus(ctx, opts.Client, opts.Config.Domain, opts.Config.SanitizedDomain)
+	proxyStatus, err := revProxy.Status(ctx, opts.Config.Domain, opts.Config.SanitizedDomain)
 	if err != nil {
 		return err
 	}

@@ -3,304 +3,210 @@ package proxy
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
-	"path/filepath"
+	"path"
 	"strings"
 	"text/template"
 	"time"
-
-	"github.com/geneowak/local-deploy/internal/config"
-	"github.com/geneowak/local-deploy/internal/transport"
 )
 
-const (
-	upstreamTmplName = "upstream.conf.tmpl"
-	siteHTTPTmplName = "site_http.conf.tmpl"
-	siteSSLTmplName  = "site_ssl.conf.tmpl"
-)
-
-// Nginx implements ReverseProxy using host Nginx + Let's Encrypt Certbot.
-type Nginx struct{}
-
-func NewNginx() *Nginx {
-	return &Nginx{}
+// Nginx implements Proxy with the host's nginx and certbot (Ubuntu/Debian).
+type Nginx struct {
+	host Runner
 }
 
-func (n *Nginx) Name() string {
-	return "nginx"
+// NewNginx returns an nginx Proxy that runs commands through host.
+func NewNginx(host Runner) *Nginx {
+	return &Nginx{host: host}
 }
 
+var _ Proxy = (*Nginx)(nil)
+
+// Files are a site's rendered nginx configuration files.
+type Files struct {
+	Upstream string // installed as /etc/nginx/conf.d/<name>-upstream.conf
+	Site     string // installed as /etc/nginx/sites-available/<name>.conf
+}
+
+// templateData is the contract between local-deploy and every nginx template, including
+// project overrides. Fields may be added but never renamed or removed.
 type templateData struct {
 	Domain            string
 	SanitizedDomain   string
-	UnderscoreDomain  string
+	UnderscoreDomain  string // SanitizedDomain with '-' replaced by '_' (for nginx variable names)
 	DomainAliases     []string
 	RedirectAliases   bool
-	ServerNames       string
-	AliasServerNames  string
+	ServerNames       string // names the app is served on: Domain, plus aliases unless they redirect
+	AliasServerNames  string // all aliases, space separated
 	ActivePort        int
-	HealthPath        string
 	ClientMaxBodySize string
 }
 
-func buildTemplateData(site SiteConfig) templateData {
-	aliasNames := strings.Join(site.DomainAliases, " ")
-	serverNames := site.Domain
-	if !site.RedirectAliases && aliasNames != "" {
-		serverNames = site.Domain + " " + aliasNames
+// Render renders the site's upstream file and its HTTP or HTTPS (site.TLS) site file.
+func Render(site Site) (Files, error) {
+	data := templateData{
+		Domain:            site.Domain,
+		SanitizedDomain:   site.Name,
+		UnderscoreDomain:  strings.ReplaceAll(site.Name, "-", "_"),
+		DomainAliases:     site.Aliases,
+		RedirectAliases:   site.RedirectAliases,
+		ServerNames:       site.Domain,
+		AliasServerNames:  strings.Join(site.Aliases, " "),
+		ActivePort:        site.Port,
+		ClientMaxBodySize: site.ClientMaxBodySize,
 	}
-	healthPath := site.HealthPath
-	if healthPath == "" {
-		healthPath = "/"
-	}
-	bodySize := site.ClientMaxBodySize
-	if bodySize == "" {
-		bodySize = config.DefaultClientMaxBodySize
+	if !site.RedirectAliases && len(site.Aliases) > 0 {
+		data.ServerNames += " " + data.AliasServerNames
 	}
 
-	return templateData{
-		Domain:            site.Domain,
-		SanitizedDomain:   site.SanitizedDomain,
-		UnderscoreDomain:  strings.ReplaceAll(site.SanitizedDomain, "-", "_"),
-		DomainAliases:     site.DomainAliases,
-		RedirectAliases:   site.RedirectAliases,
-		ServerNames:       serverNames,
-		AliasServerNames:  aliasNames,
-		ActivePort:        site.ActivePort,
-		HealthPath:        healthPath,
-		ClientMaxBodySize: bodySize,
+	upstream, err := render(site.Templates, UpstreamTemplate, data)
+	if err != nil {
+		return Files{}, err
 	}
+	siteTemplate := SiteHTTPTemplate
+	if site.TLS {
+		siteTemplate = SiteTLSTemplate
+	}
+	siteConf, err := render(site.Templates, siteTemplate, data)
+	if err != nil {
+		return Files{}, err
+	}
+	return Files{Upstream: upstream, Site: siteConf}, nil
 }
 
-// ValidateTemplates dry-renders upstream, HTTP, and SSL templates (preferring any project-local
-// .deploy/nginx/*.tmpl overrides before falling back to the driver's embedded templates).
-func (n *Nginx) ValidateTemplates(site SiteConfig) error {
-	for _, name := range []string{upstreamTmplName, siteHTTPTmplName, siteSSLTmplName} {
-		if _, err := n.RenderTemplate(site, name); err != nil {
+// ValidateTemplates renders the site with and without TLS, so template mistakes surface
+// before anything touches the host.
+func ValidateTemplates(site Site) error {
+	for _, tls := range []bool{false, true} {
+		site.TLS = tls
+		if _, err := Render(site); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// RenderTemplate renders a single named Nginx template for site, checking project-local overrides first.
-func (n *Nginx) RenderTemplate(site SiteConfig, tmplName string) (string, error) {
-	if site.Driver == nil {
-		return "", errors.New("SiteConfig.Driver is required to render Nginx templates")
+func render(templates fs.FS, name string, data templateData) (string, error) {
+	if templates == nil {
+		return "", errors.New("no nginx templates configured")
 	}
-
-	rawTmpl, sourceDesc, err := loadTemplateSource(site, tmplName)
+	src, err := fs.ReadFile(templates, name)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read nginx template: %w", err)
 	}
-
-	parsed, err := template.New(tmplName).Option("missingkey=error").Parse(string(rawTmpl))
+	tmpl, err := template.New(name).Option("missingkey=error").Parse(string(src))
 	if err != nil {
-		return "", fmt.Errorf("parse %s: %w", sourceDesc, err)
+		return "", fmt.Errorf("parse nginx template: %w", err)
 	}
-
-	var buf bytes.Buffer
-	if err := parsed.Execute(&buf, buildTemplateData(site)); err != nil {
-		return "", fmt.Errorf("render %s: %w", sourceDesc, err)
+	var out bytes.Buffer
+	if err := tmpl.Execute(&out, data); err != nil {
+		return "", fmt.Errorf("render nginx template: %w", err)
 	}
-	return buf.String(), nil
+	return out.String(), nil
 }
 
-func loadTemplateSource(site SiteConfig, tmplName string) ([]byte, string, error) {
-	if strings.TrimSpace(site.ProjectDir) != "" {
-		tmplDir := strings.TrimSpace(site.NginxTemplateDir)
-		if tmplDir == "" {
-			tmplDir = config.DefaultNginxTemplateDir
-		}
-		overridePath := filepath.Join(site.ProjectDir, filepath.FromSlash(tmplDir), tmplName)
-		if data, err := os.ReadFile(overridePath); err == nil {
-			return data, fmt.Sprintf("project override %q", overridePath), nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, "", fmt.Errorf("read project Nginx override %q: %w", overridePath, err)
-		}
-	}
-
-	embeddedFS, err := site.Driver.ProxyTemplates("nginx")
-	if err != nil {
-		return nil, "", err
-	}
-	data, err := fs.ReadFile(embeddedFS, tmplName)
-	if err != nil {
-		return nil, "", fmt.Errorf("read embedded %s/%s: %w", site.Driver.Name(), tmplName, err)
-	}
-	return data, fmt.Sprintf("embedded %s/%s", site.Driver.Name(), tmplName), nil
-}
-
-// Install idempotently installs nginx, certbot, and python3-certbot-nginx on Ubuntu/Debian hosts.
-func (n *Nginx) Install(ctx context.Context, runner Runner, _ *config.Config) error {
+// Install installs nginx and certbot when missing, removes the distribution's default site,
+// and enables nginx.
+func (n *Nginx) Install(ctx context.Context) error {
 	script := strings.Join([]string{
 		"export DEBIAN_FRONTEND=noninteractive",
 		"if ! command -v nginx >/dev/null 2>&1 || ! command -v certbot >/dev/null 2>&1; then " +
-			"apt-get update -qq && apt-get install -y -qq nginx certbot python3-certbot-nginx; " +
-			"fi",
+			"apt-get update -qq && apt-get install -y -qq nginx certbot python3-certbot-nginx; fi",
 		"mkdir -p /var/www/html/.well-known/acme-challenge",
 		"rm -f /etc/nginx/sites-enabled/default",
 		"systemctl enable --now nginx",
 	}, " && ")
-
-	if _, err := runner.RunSudo(ctx, script); err != nil {
+	if _, err := n.host.RunSudo(ctx, script); err != nil {
 		return fmt.Errorf("install nginx and certbot: %w", err)
 	}
 	return nil
 }
 
-// SetupSite renders and activates both the upstream block and the HTTP (or SSL) site config,
-// backing up any prior files and automatically rolling back if `nginx -t` fails.
-func (n *Nginx) SetupSite(ctx context.Context, runner Runner, site SiteConfig) error {
-	upstreamContent, err := n.RenderTemplate(site, upstreamTmplName)
+// ApplySite installs the upstream and site files and enables the site.
+func (n *Nginx) ApplySite(ctx context.Context, site Site) error {
+	files, err := Render(site)
 	if err != nil {
 		return err
 	}
-	siteTmpl := siteHTTPTmplName
-	if site.EnableSSL {
-		siteTmpl = siteSSLTmplName
+	err = n.apply(ctx, site, []install{
+		{name: "upstream.conf", target: upstreamPath(site.Name), content: files.Upstream},
+		{name: "site.conf", target: siteAvailablePath(site.Name), content: files.Site},
+	}, true)
+	if err != nil {
+		return fmt.Errorf("apply nginx configuration for %s: %w", site.Domain, err)
 	}
-	siteContent, err := n.RenderTemplate(site, siteTmpl)
+	return nil
+}
+
+// SwitchUpstream installs only the upstream file, leaving the site file (HTTP or HTTPS) as is.
+func (n *Nginx) SwitchUpstream(ctx context.Context, site Site) error {
+	files, err := Render(site)
 	if err != nil {
 		return err
 	}
-
-	upstreamPath := upstreamConfPath(site.SanitizedDomain)
-	availPath := siteAvailablePath(site.SanitizedDomain)
-	enabledPath := siteEnabledPath(site.SanitizedDomain)
-
-	applyScript := buildSafeNginxApplyScript([]fileWriteSpec{
-		{path: upstreamPath, content: upstreamContent},
-		{path: availPath, content: siteContent},
-	}, availPath, enabledPath)
-
-	if _, err := runner.RunSudo(ctx, applyScript); err != nil {
-		return fmt.Errorf("apply nginx site configuration for %s: %w", site.Domain, err)
-	}
-	return nil
-}
-
-// SwitchUpstream updates `/etc/nginx/conf.d/<sanitized-domain>-upstream.conf` to site.ActivePort,
-// validates with `nginx -t` (restoring the previous upstream on failure), and reloads Nginx.
-func (n *Nginx) SwitchUpstream(ctx context.Context, runner Runner, site SiteConfig) error {
-	upstreamContent, err := n.RenderTemplate(site, upstreamTmplName)
+	err = n.apply(ctx, site, []install{{name: "upstream.conf", target: upstreamPath(site.Name), content: files.Upstream}}, false)
 	if err != nil {
-		return err
-	}
-	upstreamPath := upstreamConfPath(site.SanitizedDomain)
-	applyScript := buildSafeNginxApplyScript([]fileWriteSpec{
-		{path: upstreamPath, content: upstreamContent},
-	}, "", "")
-
-	if _, err := runner.RunSudo(ctx, applyScript); err != nil {
-		return fmt.Errorf("switch nginx upstream for %s to port %d: %w", site.Domain, site.ActivePort, err)
+		return fmt.Errorf("switch nginx upstream for %s to port %d: %w", site.Domain, site.Port, err)
 	}
 	return nil
 }
 
-// SetupSSL provisions a Let's Encrypt certificate covering primary and alias domains via Certbot,
-// then switches the site config to HTTPS with automatic backup restoration if `nginx -t` fails.
-func (n *Nginx) SetupSSL(ctx context.Context, runner Runner, site SiteConfig) error {
-	email := strings.TrimSpace(site.SSLEmail)
-	if email == "" {
-		email = "admin@" + site.Domain
+// EnableTLS runs certbot for the domain and its aliases, then applies the HTTPS site file.
+func (n *Nginx) EnableTLS(ctx context.Context, site Site, email string) error {
+	cmd := "certbot certonly --nginx --non-interactive --agree-tos --keep-until-expiring --expand --email " + quote(email)
+	for _, d := range append([]string{site.Domain}, site.Aliases...) {
+		cmd += " -d " + quote(d)
 	}
-
-	var domainArgs []string
-	domainArgs = append(domainArgs, "-d "+transport.ShellQuote(site.Domain))
-	for _, alias := range site.DomainAliases {
-		domainArgs = append(domainArgs, "-d "+transport.ShellQuote(alias))
+	if _, err := n.host.RunSudo(ctx, cmd); err != nil {
+		return fmt.Errorf("obtain a Let's Encrypt certificate with certbot: %w", err)
 	}
-
-	certbotCmd := fmt.Sprintf(
-		"certbot certonly --nginx --non-interactive --agree-tos --keep-until-expiring --expand --email %s %s",
-		transport.ShellQuote(email),
-		strings.Join(domainArgs, " "),
-	)
-	if _, err := runner.RunSudo(ctx, certbotCmd); err != nil {
-		return fmt.Errorf("obtain Let's Encrypt certificate via certbot: %w", err)
-	}
-
-	site.EnableSSL = true
-	return n.SetupSite(ctx, runner, site)
+	site.TLS = true
+	return n.ApplySite(ctx, site)
 }
 
-// RemoveSite removes active Nginx site and upstream files and reloads Nginx cleanly (used by `destroy`).
-func (n *Nginx) RemoveSite(ctx context.Context, runner Runner, sanitizedDomain string) error {
-	cmd := fmt.Sprintf(
-		"rm -f %s %s %s && nginx -t && systemctl reload nginx",
-		transport.ShellQuote(siteEnabledPath(sanitizedDomain)),
-		transport.ShellQuote(siteAvailablePath(sanitizedDomain)),
-		transport.ShellQuote(upstreamConfPath(sanitizedDomain)),
-	)
-	if _, err := runner.RunSudo(ctx, cmd); err != nil {
-		return fmt.Errorf("remove nginx configs for %s: %w", sanitizedDomain, err)
+// RemoveSite deletes the site's nginx files and reloads nginx.
+func (n *Nginx) RemoveSite(ctx context.Context, name string) error {
+	cmd := fmt.Sprintf("rm -f %s %s %s && nginx -t && systemctl reload nginx",
+		quote(siteEnabledPath(name)), quote(siteAvailablePath(name)), quote(upstreamPath(name)))
+	if _, err := n.host.RunSudo(ctx, cmd); err != nil {
+		return fmt.Errorf("remove nginx configuration for %s: %w", name, err)
 	}
 	return nil
 }
 
-// SiteFilesExist reports whether any host Nginx file for sanitizedDomain still exists on disk
-// (used by `cleanup` to verify `destroy` was executed first, and by `deploy` to detect recovery).
-func (n *Nginx) SiteFilesExist(ctx context.Context, runner Runner, sanitizedDomain string) (bool, error) {
-	cmd := fmt.Sprintf(
-		"if [ -e %s ] || [ -L %s ] || [ -e %s ] || [ -e %s ]; then echo PRESENT; else echo ABSENT; fi",
-		transport.ShellQuote(siteEnabledPath(sanitizedDomain)),
-		transport.ShellQuote(siteEnabledPath(sanitizedDomain)),
-		transport.ShellQuote(siteAvailablePath(sanitizedDomain)),
-		transport.ShellQuote(upstreamConfPath(sanitizedDomain)),
-	)
-	out, err := runner.Run(ctx, cmd)
-	if err != nil {
-		return false, fmt.Errorf("inspect nginx site files: %w", err)
-	}
-	return strings.TrimSpace(out) == "PRESENT", nil
-}
-
-// DeleteCert deletes the Let's Encrypt certificate lineage for primaryDomain if present (used by `cleanup`).
-func (n *Nginx) DeleteCert(ctx context.Context, runner Runner, primaryDomain string) error {
-	certPath := fmt.Sprintf("/etc/letsencrypt/live/%s/fullchain.pem", primaryDomain)
-	cmd := fmt.Sprintf(
-		"if [ -e %s ]; then certbot delete --non-interactive --cert-name %s; fi",
-		transport.ShellQuote(certPath),
-		transport.ShellQuote(primaryDomain),
-	)
-	if _, err := runner.RunSudo(ctx, cmd); err != nil {
-		return fmt.Errorf("delete Let's Encrypt certificate for %s: %w", primaryDomain, err)
+// DeleteCertificate deletes the certificate lineage named after domain, if present.
+func (n *Nginx) DeleteCertificate(ctx context.Context, domain string) error {
+	cmd := fmt.Sprintf("if [ -e %s ]; then certbot delete --non-interactive --cert-name %s; fi",
+		quote(certPath(domain)), quote(domain))
+	if _, err := n.host.RunSudo(ctx, cmd); err != nil {
+		return fmt.Errorf("delete the certificate for %s: %w", domain, err)
 	}
 	return nil
 }
 
-// CheckStatus queries Nginx daemon state, site file presence, and Let's Encrypt certificate expiry.
-func (n *Nginx) CheckStatus(ctx context.Context, runner Runner, primaryDomain, sanitizedDomain string) (Status, error) {
+// Status reports nginx's state, whether any of the site's files exist, and the certificate expiry.
+func (n *Nginx) Status(ctx context.Context, domain, name string) (Status, error) {
 	var st Status
-	if out, err := runner.Run(ctx, "systemctl is-active nginx 2>/dev/null || true"); err == nil {
+	if out, err := n.host.Run(ctx, "systemctl is-active nginx 2>/dev/null || true"); err == nil {
 		st.ServiceActive = strings.TrimSpace(out) == "active"
 	}
 
-	exists, err := n.SiteFilesExist(ctx, runner, sanitizedDomain)
+	files := fmt.Sprintf("if [ -e %[1]s ] || [ -L %[1]s ] || [ -e %[2]s ] || [ -e %[3]s ]; then echo present; fi",
+		quote(siteEnabledPath(name)), quote(siteAvailablePath(name)), quote(upstreamPath(name)))
+	out, err := n.host.Run(ctx, files)
 	if err != nil {
-		return st, err
+		return st, fmt.Errorf("inspect nginx site files: %w", err)
 	}
-	st.SiteConfigured = exists
+	st.SiteConfigured = strings.TrimSpace(out) == "present"
 
-	certPath := fmt.Sprintf("/etc/letsencrypt/live/%s/fullchain.pem", primaryDomain)
-	certCmd := fmt.Sprintf(
-		"if [ -f %s ]; then openssl x509 -enddate -noout -in %s; else echo NO_CERT; fi",
-		transport.ShellQuote(certPath),
-		transport.ShellQuote(certPath),
-	)
-	out, err := runner.RunSudo(ctx, certCmd)
-	if err == nil {
-		trimmed := strings.TrimSpace(out)
-		if trimmed != "" && trimmed != "NO_CERT" {
-			st.CertExists = true
-			if exp, pErr := parseOpenSSLEndDate(trimmed); pErr == nil {
-				st.CertExpiresAt = exp
-			}
+	// Certificates are readable by root only.
+	cert := fmt.Sprintf("if [ -f %[1]s ]; then openssl x509 -enddate -noout -in %[1]s; fi", quote(certPath(domain)))
+	if out, err := n.host.RunSudo(ctx, cert); err == nil && strings.TrimSpace(out) != "" {
+		st.CertExists = true
+		if expiry, err := parseOpenSSLEndDate(out); err == nil {
+			st.CertExpiresAt = expiry
 		}
 	}
 	return st, nil
@@ -308,72 +214,59 @@ func (n *Nginx) CheckStatus(ctx context.Context, runner Runner, primaryDomain, s
 
 func parseOpenSSLEndDate(line string) (time.Time, error) {
 	raw := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "notAfter="))
-	layouts := []string{
-		"Jan _2 15:04:05 2006 MST",
-		"Jan 2 15:04:05 2006 MST",
-		time.RFC3339,
-	}
-	for _, layout := range layouts {
+	for _, layout := range []string{"Jan _2 15:04:05 2006 MST", "Jan 2 15:04:05 2006 MST", time.RFC3339} {
 		if t, err := time.Parse(layout, raw); err == nil {
 			return t.UTC(), nil
 		}
 	}
-	return time.Time{}, fmt.Errorf("unrecognized openssl enddate %q", line)
+	return time.Time{}, fmt.Errorf("unrecognized openssl end date %q", line)
 }
 
-type fileWriteSpec struct {
-	path    string
+type install struct {
+	name    string // file name in the staging directory
+	target  string
 	content string
 }
 
-// buildSafeNginxApplyScript generates a single atomic shell transaction that:
-//  1. Backs up existing target files (`*.local-deploy.bak`),
-//  2. Decodes base64 config payloads into place (`0644`),
-//  3. Optionally updates the sites-enabled symlink,
-//  4. Validates via `nginx -t` (restoring backups automatically if validation fails!),
-//  5. Reloads Nginx via `systemctl reload nginx` and cleans up backup files.
-func buildSafeNginxApplyScript(writes []fileWriteSpec, symlinkTarget, symlinkLink string) string {
-	var steps []string
-	steps = append(steps, "set -e")
-
-	var rollbackSteps []string
-	var cleanupSteps []string
-
-	for _, w := range writes {
-		qPath := transport.ShellQuote(w.path)
-		qBak := transport.ShellQuote(w.path + ".local-deploy.bak")
-		qTmp := transport.ShellQuote(w.path + ".local-deploy.tmp")
-		b64 := base64.StdEncoding.EncodeToString([]byte(w.content))
-
-		steps = append(steps, fmt.Sprintf("if [ -f %s ]; then cp -p %s %s; else rm -f %s; fi", qPath, qPath, qBak, qBak))
-		steps = append(steps, fmt.Sprintf("printf '%%s' '%s' | base64 -d > %s && chmod 0644 %s && mv -f %s %s", b64, qTmp, qTmp, qTmp, qPath))
-
-		rollbackSteps = append(rollbackSteps, fmt.Sprintf("if [ -f %s ]; then mv -f %s %s; else rm -f %s; fi", qBak, qBak, qPath, qPath))
-		cleanupSteps = append(cleanupSteps, fmt.Sprintf("rm -f %s", qBak))
+// apply uploads files to the staging directory over stdin, then installs them as root in
+// one script: back up the current files, install the new ones, optionally enable the site,
+// run `nginx -t` (restoring the backups if it fails), and reload.
+func (n *Nginx) apply(ctx context.Context, site Site, files []install, enable bool) error {
+	if site.StagingDir == "" {
+		return errors.New("no staging directory configured")
 	}
-
-	if symlinkTarget != "" && symlinkLink != "" {
-		qTarget := transport.ShellQuote(symlinkTarget)
-		qLink := transport.ShellQuote(symlinkLink)
-		steps = append(steps, fmt.Sprintf("ln -sfn %s %s", qTarget, qLink))
+	for _, f := range files {
+		if err := n.host.WriteFile(ctx, path.Join(site.StagingDir, f.name), []byte(f.content), 0o644); err != nil {
+			return err
+		}
 	}
-
-	rollbackBlock := strings.Join(rollbackSteps, "; ")
-	steps = append(steps, fmt.Sprintf("if ! nginx -t; then %s; exit 1; fi", rollbackBlock))
-	steps = append(steps, "systemctl reload nginx")
-	steps = append(steps, cleanupSteps...)
-
-	return strings.Join(steps, " && ")
+	_, err := n.host.RunSudo(ctx, applyScript(site, files, enable))
+	return err
 }
 
-func upstreamConfPath(sanitizedDomain string) string {
-	return "/etc/nginx/conf.d/" + sanitizedDomain + "-upstream.conf"
+func applyScript(site Site, files []install, enable bool) string {
+	steps := []string{"set -e"}
+	var restore, cleanup []string
+	for _, f := range files {
+		target, backup, staged := quote(f.target), quote(f.target+".local-deploy.bak"), quote(path.Join(site.StagingDir, f.name))
+		steps = append(steps,
+			fmt.Sprintf("if [ -f %s ]; then cp -p %s %s; else rm -f %s; fi", target, target, backup, backup),
+			fmt.Sprintf("install -m 0644 -o root -g root %s %s", staged, target),
+		)
+		restore = append(restore, fmt.Sprintf("if [ -f %s ]; then mv -f %s %s; else rm -f %s; fi", backup, backup, target, target))
+		cleanup = append(cleanup, "rm -f "+backup+" "+staged)
+	}
+	if enable {
+		steps = append(steps, fmt.Sprintf("ln -sfn %s %s", quote(siteAvailablePath(site.Name)), quote(siteEnabledPath(site.Name))))
+	}
+	steps = append(steps,
+		fmt.Sprintf("if ! nginx -t; then %s; exit 1; fi", strings.Join(restore, "; ")),
+		"systemctl reload nginx",
+	)
+	return strings.Join(append(steps, cleanup...), " && ")
 }
 
-func siteAvailablePath(sanitizedDomain string) string {
-	return "/etc/nginx/sites-available/" + sanitizedDomain + ".conf"
-}
-
-func siteEnabledPath(sanitizedDomain string) string {
-	return "/etc/nginx/sites-enabled/" + sanitizedDomain + ".conf"
-}
+func upstreamPath(name string) string      { return "/etc/nginx/conf.d/" + name + "-upstream.conf" }
+func siteAvailablePath(name string) string { return "/etc/nginx/sites-available/" + name + ".conf" }
+func siteEnabledPath(name string) string   { return "/etc/nginx/sites-enabled/" + name + ".conf" }
+func certPath(domain string) string        { return "/etc/letsencrypt/live/" + domain + "/fullchain.pem" }

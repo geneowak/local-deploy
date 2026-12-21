@@ -8,18 +8,18 @@ import (
 	"path"
 
 	"github.com/geneowak/local-deploy/internal/config"
-	"github.com/geneowak/local-deploy/internal/drivers"
+	"github.com/geneowak/local-deploy/internal/driver"
 	"github.com/geneowak/local-deploy/internal/proxy"
 	"github.com/geneowak/local-deploy/internal/ui"
 )
 
 // SSLOptions configures standalone Let's Encrypt HTTPS provisioning (`local-deploy <app> ssl`).
 type SSLOptions struct {
-	Driver     drivers.AppDriver
+	Driver     *driver.Driver
 	Config     *config.Config
 	ProjectDir string
 	Client     HostClient
-	Proxy      proxy.ReverseProxy
+	Proxy      proxy.Proxy
 	Console    *ui.Console
 	In         io.Reader
 	NoTTY      bool
@@ -34,11 +34,7 @@ func RunSSL(ctx context.Context, opts SSLOptions) error {
 	}
 	revProxy := opts.Proxy
 	if revProxy == nil {
-		var err error
-		revProxy, err = proxy.New(opts.Config.WebServer)
-		if err != nil {
-			return err
-		}
+		revProxy = proxy.NewNginx(opts.Client)
 	}
 
 	appDir := opts.Config.AppDeployDir()
@@ -49,7 +45,7 @@ func RunSSL(ctx context.Context, opts SSLOptions) error {
 	if state == nil || state.Status != StatusActive || state.ActiveHostPort() == 0 {
 		return fmt.Errorf(
 			"cannot provision SSL before an active deployment exists for %s; run `local-deploy %s deploy` first",
-			opts.Config.Domain, opts.Driver.Name(),
+			opts.Config.Domain, opts.Driver.Name,
 		)
 	}
 
@@ -79,8 +75,8 @@ func RunSSL(ctx context.Context, opts SSLOptions) error {
 func executeSSLSetup(
 	ctx context.Context,
 	client HostClient,
-	revProxy proxy.ReverseProxy,
-	drv drivers.AppDriver,
+	revProxy proxy.Proxy,
+	drv *driver.Driver,
 	cfg *config.Config,
 	projectDir string,
 	state *State,
@@ -92,8 +88,8 @@ func executeSSLSetup(
 	}
 
 	con.Stepf("Provisioning Let's Encrypt SSL certificate for %s", cfg.Domain)
-	site := buildSiteConfig(drv, cfg, projectDir, activePort, true)
-	if err := revProxy.SetupSSL(ctx, client, site); err != nil {
+	site := proxySite(cfg, Templates(drv, cfg, projectDir), activePort, true)
+	if err := revProxy.EnableTLS(ctx, site, cfg.SSLEmail); err != nil {
 		return err
 	}
 
@@ -101,6 +97,6 @@ func executeSSLSetup(
 	if err := SaveState(ctx, client, cfg.AppDeployDir(), state); err != nil {
 		return err
 	}
-	con.Successf("HTTPS enabled and %s reloaded for %s", revProxy.Name(), cfg.Domain)
+	con.Successf("HTTPS enabled and %s reloaded for %s", "nginx", cfg.Domain)
 	return nil
 }

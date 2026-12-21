@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/geneowak/local-deploy/internal/config"
-	"github.com/geneowak/local-deploy/internal/drivers"
+	"github.com/geneowak/local-deploy/internal/driver"
 	"github.com/geneowak/local-deploy/internal/proxy"
 	"github.com/geneowak/local-deploy/internal/transport"
 	"github.com/geneowak/local-deploy/internal/ui"
@@ -17,10 +17,10 @@ import (
 
 // DestroyOptions configures recoverable site teardown (`local-deploy <app> destroy`).
 type DestroyOptions struct {
-	Driver  drivers.AppDriver
+	Driver  *driver.Driver
 	Config  *config.Config
 	Client  HostClient
-	Proxy   proxy.ReverseProxy
+	Proxy   proxy.Proxy
 	Console *ui.Console
 	In      io.Reader
 	NoTTY   bool
@@ -40,11 +40,7 @@ func RunDestroy(ctx context.Context, opts DestroyOptions) error {
 	}
 	revProxy := opts.Proxy
 	if revProxy == nil {
-		var err error
-		revProxy, err = proxy.New(opts.Config.WebServer)
-		if err != nil {
-			return err
-		}
+		revProxy = proxy.NewNginx(opts.Client)
 	}
 
 	if !opts.Config.Force {
@@ -52,10 +48,10 @@ func RunDestroy(ctx context.Context, opts DestroyOptions) error {
 			return errors.New("refusing interactive `destroy` domain confirmation when --no-tty / CI mode is active; pass --force to confirm")
 		}
 		warning := strings.Join([]string{
-			fmt.Sprintf("WARNING: You are about to take %s (%s) offline on %s.", opts.Config.Domain, opts.Driver.Name(), opts.Config.Host),
+			fmt.Sprintf("WARNING: You are about to take %s (%s) offline on %s.", opts.Config.Domain, opts.Driver.Name, opts.Config.Host),
 			"  Will be REMOVED:   running/stopped containers, Compose network, app Docker images, and active Nginx configs.",
 			"  Will be PRESERVED: persistent Docker volumes, data/, shared/.env, state.json, and Let's Encrypt SSL certs.",
-			fmt.Sprintf("  (You can restore this app afterward with `local-deploy %s deploy`, or permanently purge everything with `local-deploy %s cleanup`.)", opts.Driver.Name(), opts.Driver.Name()),
+			fmt.Sprintf("  (You can restore this app afterward with `local-deploy %s deploy`, or permanently purge everything with `local-deploy %s cleanup`.)", opts.Driver.Name, opts.Driver.Name),
 		}, "\n")
 
 		confirmed, err := ui.ConfirmTypedDomain(opts.In, con.Writer(), warning, opts.Config.Domain)
@@ -106,8 +102,8 @@ func RunDestroy(ctx context.Context, opts DestroyOptions) error {
 		}
 	}
 
-	con.Stepf("Removing active %s site and upstream configs", revProxy.Name())
-	if err := revProxy.RemoveSite(ctx, opts.Client, opts.Config.SanitizedDomain); err != nil {
+	con.Stepf("Removing active %s site and upstream configs", "nginx")
+	if err := revProxy.RemoveSite(ctx, opts.Config.SanitizedDomain); err != nil {
 		return err
 	}
 

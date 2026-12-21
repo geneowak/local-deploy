@@ -78,18 +78,13 @@ func TestMergeServerEnv_NeverDeletesAndAppliesHook(t *testing.T) {
 		"DEPLOY_SHOULD_STRIP2": "bad",
 	}
 
-	hook := func(ex, inc map[string]string) (map[string]string, []string) {
-		out := make(map[string]string, len(ex)+len(inc)+1)
-		for k, v := range ex {
-			out[k] = v
+	hook := func(previous, merged map[string]string) []string {
+		if previous["APP_KEY"] != "" && merged["APP_KEY"] != previous["APP_KEY"] {
+			merged["APP_PREVIOUS_KEYS"] = previous["APP_KEY"]
 		}
-		for k, v := range inc {
-			out[k] = v
-		}
-		if ex["APP_KEY"] != "" && inc["APP_KEY"] != ex["APP_KEY"] {
-			out["APP_PREVIOUS_KEYS"] = ex["APP_KEY"]
-		}
-		return out, []string{"Rotated previous APP_KEY into APP_PREVIOUS_KEYS"}
+		merged["DEPLOY_FROM_HOOK"] = "must be dropped"
+		previous["SERVER_ONLY_API_KEY"] = "hooks get a copy of the server env"
+		return []string{"Rotated previous APP_KEY into APP_PREVIOUS_KEYS"}
 	}
 
 	res := MergeServerEnv(existing, incoming, hook)
@@ -99,6 +94,12 @@ func TestMergeServerEnv_NeverDeletesAndAppliesHook(t *testing.T) {
 	}
 	if _, ok := res.Merged["DEPLOY_SHOULD_STRIP2"]; ok {
 		t.Fatal("DEPLOY_SHOULD_STRIP2 was not stripped")
+	}
+	if _, ok := res.Merged["DEPLOY_FROM_HOOK"]; ok {
+		t.Fatal("DEPLOY_* key added by the hook was not stripped")
+	}
+	if len(res.Notes) != 1 {
+		t.Fatalf("Notes = %v", res.Notes)
 	}
 	if res.Merged["SERVER_ONLY_API_KEY"] != "keep-me" {
 		t.Fatal("server-only key was deleted during merge")

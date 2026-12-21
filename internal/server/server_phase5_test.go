@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,10 +20,8 @@ import (
 	"time"
 
 	"github.com/geneowak/local-deploy/internal/config"
+	"github.com/geneowak/local-deploy/internal/driver"
 	"github.com/geneowak/local-deploy/internal/drivers"
-	_ "github.com/geneowak/local-deploy/internal/drivers/go"
-	_ "github.com/geneowak/local-deploy/internal/drivers/laravel"
-	_ "github.com/geneowak/local-deploy/internal/drivers/spa"
 	"github.com/geneowak/local-deploy/internal/proxy"
 	"github.com/geneowak/local-deploy/internal/server"
 	"github.com/geneowak/local-deploy/internal/setup"
@@ -149,6 +148,13 @@ func (f *fakeHostClient) RunStreaming(_ context.Context, cmd string, _ io.Reader
 	return nil
 }
 
+func (f *fakeHostClient) WriteFile(_ context.Context, name string, data []byte, _ fs.FileMode) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.files[name] = string(data)
+	return nil
+}
+
 func (f *fakeHostClient) DialTCP(ctx context.Context, addr string) (net.Conn, error) {
 	f.mu.Lock()
 	target := f.dialTarget
@@ -200,65 +206,58 @@ type fakeReverseProxy struct {
 	siteExists   bool
 	certExists   bool
 	active       bool
-	setupCalls   []proxy.SiteConfig
-	switchCalls  []proxy.SiteConfig
-	sslCalls     []proxy.SiteConfig
+	setupCalls   []proxy.Site
+	switchCalls  []proxy.Site
+	sslCalls     []proxy.Site
 	removedSites []string
 	deletedCerts []string
 }
 
-func (p *fakeReverseProxy) Name() string { return "nginx" }
-func (p *fakeReverseProxy) ValidateTemplates(site proxy.SiteConfig) error {
-	return proxy.NewNginx().ValidateTemplates(site)
-}
-func (p *fakeReverseProxy) Install(_ context.Context, _ proxy.Runner, _ *config.Config) error {
+var _ proxy.Proxy = (*fakeReverseProxy)(nil)
+
+func (p *fakeReverseProxy) Install(context.Context) error {
 	p.active = true
 	return nil
 }
-func (p *fakeReverseProxy) SetupSite(_ context.Context, _ proxy.Runner, site proxy.SiteConfig) error {
+func (p *fakeReverseProxy) ApplySite(_ context.Context, site proxy.Site) error {
+	if _, err := proxy.Render(site); err != nil {
+		return err
+	}
 	p.siteExists = true
 	p.setupCalls = append(p.setupCalls, site)
 	return nil
 }
-func (p *fakeReverseProxy) SwitchUpstream(_ context.Context, _ proxy.Runner, site proxy.SiteConfig) error {
+func (p *fakeReverseProxy) SwitchUpstream(_ context.Context, site proxy.Site) error {
 	p.switchCalls = append(p.switchCalls, site)
 	return nil
 }
-func (p *fakeReverseProxy) SetupSSL(_ context.Context, _ proxy.Runner, site proxy.SiteConfig) error {
+func (p *fakeReverseProxy) EnableTLS(_ context.Context, site proxy.Site, _ string) error {
 	p.certExists = true
 	p.siteExists = true
 	p.sslCalls = append(p.sslCalls, site)
 	return nil
 }
-func (p *fakeReverseProxy) RemoveSite(_ context.Context, _ proxy.Runner, dom string) error {
+func (p *fakeReverseProxy) RemoveSite(_ context.Context, name string) error {
 	p.siteExists = false
-	p.removedSites = append(p.removedSites, dom)
+	p.removedSites = append(p.removedSites, name)
 	return nil
 }
-func (p *fakeReverseProxy) SiteFilesExist(_ context.Context, _ proxy.Runner, _ string) (bool, error) {
-	return p.siteExists, nil
-}
-func (p *fakeReverseProxy) DeleteCert(_ context.Context, _ proxy.Runner, dom string) error {
+func (p *fakeReverseProxy) DeleteCertificate(_ context.Context, domain string) error {
 	p.certExists = false
-	p.deletedCerts = append(p.deletedCerts, dom)
+	p.deletedCerts = append(p.deletedCerts, domain)
 	return nil
 }
-func (p *fakeReverseProxy) CheckStatus(_ context.Context, _ proxy.Runner, _, _ string) (proxy.Status, error) {
+func (p *fakeReverseProxy) Status(context.Context, string, string) (proxy.Status, error) {
 	var exp time.Time
 	if p.certExists {
 		exp = time.Date(2027, 2, 11, 0, 0, 0, 0, time.UTC)
 	}
-	return proxy.Status{
-		ServiceActive:  p.active,
-		SiteConfigured: p.siteExists,
-		CertExists:     p.certExists,
-		CertExpiresAt:  exp,
-	}, nil
+	return proxy.Status{ServiceActive: p.active, SiteConfigured: p.siteExists, CertExists: p.certExists, CertExpiresAt: exp}, nil
 }
 
-func scaffoldTestProject(t *testing.T, appName string) (drivers.AppDriver, string, *config.Config, map[string]string) {
+func scaffoldTestProject(t *testing.T, appName string) (*driver.Driver, string, *config.Config, map[string]string) {
 	t.Helper()
-	drv, _ := drivers.Get(appName)
+	drv, _ := drivers.Lookup(appName)
 	dir := t.TempDir()
 	if _, err := setup.Run(setup.Options{Driver: drv, ProjectDir: dir}); err != nil {
 		t.Fatalf("setup.Run(%s) failed: %v", appName, err)
@@ -268,7 +267,7 @@ func scaffoldTestProject(t *testing.T, appName string) (drivers.AppDriver, strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, appEnv, err := config.Parse(values, config.Options{Defaults: drv.Defaults(), LookupEnv: func(string) (string, bool) { return "", false }})
+	cfg, appEnv, err := config.Parse(values, config.Options{Defaults: server.ConfigDefaults(drv), LookupEnv: func(string) (string, bool) { return "", false }})
 	if err != nil {
 		t.Fatalf("config.Parse failed: %v", err)
 	}

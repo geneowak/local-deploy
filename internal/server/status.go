@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/geneowak/local-deploy/internal/config"
-	"github.com/geneowak/local-deploy/internal/drivers"
+	"github.com/geneowak/local-deploy/internal/driver"
 	"github.com/geneowak/local-deploy/internal/proxy"
 	"github.com/geneowak/local-deploy/internal/transport"
 	"github.com/geneowak/local-deploy/internal/ui"
@@ -17,10 +17,10 @@ import (
 
 // StatusOptions configures `local-deploy <app> status`.
 type StatusOptions struct {
-	Driver  drivers.AppDriver
+	Driver  *driver.Driver
 	Config  *config.Config
 	Client  HostClient
-	Proxy   proxy.ReverseProxy
+	Proxy   proxy.Proxy
 	Console *ui.Console
 	Out     io.Writer
 	JSON    bool
@@ -67,11 +67,7 @@ func RunStatus(ctx context.Context, opts StatusOptions) (*StatusReport, error) {
 	}
 	revProxy := opts.Proxy
 	if revProxy == nil {
-		var err error
-		revProxy, err = proxy.New(opts.Config.WebServer)
-		if err != nil {
-			return nil, err
-		}
+		revProxy = proxy.NewNginx(opts.Client)
 	}
 
 	appDir := opts.Config.AppDeployDir()
@@ -80,7 +76,7 @@ func RunStatus(ctx context.Context, opts StatusOptions) (*StatusReport, error) {
 		return nil, err
 	}
 
-	proxySt, err := revProxy.CheckStatus(ctx, opts.Client, opts.Config.Domain, opts.Config.SanitizedDomain)
+	proxySt, err := revProxy.Status(ctx, opts.Config.Domain, opts.Config.SanitizedDomain)
 	if err != nil {
 		return nil, err
 	}

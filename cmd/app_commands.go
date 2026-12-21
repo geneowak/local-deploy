@@ -9,7 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/geneowak/local-deploy/internal/config"
-	"github.com/geneowak/local-deploy/internal/drivers"
+	"github.com/geneowak/local-deploy/internal/driver"
 	"github.com/geneowak/local-deploy/internal/server"
 	"github.com/geneowak/local-deploy/internal/setup"
 	"github.com/geneowak/local-deploy/internal/transport"
@@ -35,16 +35,16 @@ type LogsFlags struct {
 // CommandHandlers decouples Cobra flag binding and pre-checks from concrete command implementations
 // introduced across Phases 2–6.
 type CommandHandlers struct {
-	Setup    func(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, flags SetupFlags) error
-	Check    func(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config, appEnv map[string]string, projectDir string) error
-	Init     func(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config, appEnv map[string]string, projectDir string) error
-	Deploy   func(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config, appEnv map[string]string, projectDir string) error
-	Status   func(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config, flags StatusFlags) error
-	Rollback func(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config, decision drivers.RollbackDecision) error
-	SSL      func(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config) error
-	Logs     func(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config, flags LogsFlags) error
-	Destroy  func(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config) error
-	Cleanup  func(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config) error
+	Setup    func(ctx context.Context, drv *driver.Driver, global *GlobalOptions, flags SetupFlags) error
+	Check    func(ctx context.Context, drv *driver.Driver, global *GlobalOptions, cfg *config.Config, appEnv map[string]string, projectDir string) error
+	Init     func(ctx context.Context, drv *driver.Driver, global *GlobalOptions, cfg *config.Config, appEnv map[string]string, projectDir string) error
+	Deploy   func(ctx context.Context, drv *driver.Driver, global *GlobalOptions, cfg *config.Config, appEnv map[string]string, projectDir string) error
+	Status   func(ctx context.Context, drv *driver.Driver, global *GlobalOptions, cfg *config.Config, flags StatusFlags) error
+	Rollback func(ctx context.Context, drv *driver.Driver, global *GlobalOptions, cfg *config.Config, decision server.RollbackDecision) error
+	SSL      func(ctx context.Context, drv *driver.Driver, global *GlobalOptions, cfg *config.Config) error
+	Logs     func(ctx context.Context, drv *driver.Driver, global *GlobalOptions, cfg *config.Config, flags LogsFlags) error
+	Destroy  func(ctx context.Context, drv *driver.Driver, global *GlobalOptions, cfg *config.Config) error
+	Cleanup  func(ctx context.Context, drv *driver.Driver, global *GlobalOptions, cfg *config.Config) error
 }
 
 // DefaultHandlers returns the production handler table for all <app-type> subcommands.
@@ -63,10 +63,10 @@ func DefaultHandlers() CommandHandlers {
 	}
 }
 
-func buildAppCommand(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
+func buildAppCommand(drv *driver.Driver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
 	appCmd := &cobra.Command{
-		Use:   drv.Name(),
-		Short: drv.Description(),
+		Use:   drv.Name,
+		Short: drv.Description,
 	}
 
 	appCmd.AddCommand(
@@ -85,11 +85,11 @@ func buildAppCommand(drv drivers.AppDriver, global *GlobalOptions, h CommandHand
 	return appCmd
 }
 
-func newSetupCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
+func newSetupCmd(drv *driver.Driver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
 	var flags SetupFlags
 	cmd := &cobra.Command{
 		Use:   "setup",
-		Short: fmt.Sprintf("Scaffold reference Dockerfile, Compose, and .env.deploy.example for %s", drv.Name()),
+		Short: fmt.Sprintf("Scaffold reference Dockerfile, Compose, and .env.deploy.example for %s", drv.Name),
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			return h.Setup(c.Context(), drv, global, flags)
@@ -100,7 +100,7 @@ func newSetupCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers
 	return cmd
 }
 
-func newCheckCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
+func newCheckCmd(drv *driver.Driver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
 	var platform string
 	var allowPublicPorts bool
 	cmd := &cobra.Command{
@@ -123,7 +123,7 @@ func newCheckCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers
 	return cmd
 }
 
-func newInitCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
+func newInitCmd(drv *driver.Driver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
 	var force bool
 	var enableUFW bool
 	var disableUFW bool
@@ -161,7 +161,7 @@ func newInitCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers)
 	return cmd
 }
 
-func newDeployCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
+func newDeployCmd(drv *driver.Driver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
 	var (
 		force            bool
 		platform         string
@@ -205,7 +205,7 @@ func newDeployCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandler
 	return cmd
 }
 
-func newStatusCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
+func newStatusCmd(drv *driver.Driver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
 	var flags StatusFlags
 	cmd := &cobra.Command{
 		Use:   "status",
@@ -223,7 +223,7 @@ func newStatusCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandler
 	return cmd
 }
 
-func newRollbackCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
+func newRollbackCmd(drv *driver.Driver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "rollback",
@@ -232,8 +232,8 @@ func newRollbackCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandl
 		RunE: func(c *cobra.Command, _ []string) error {
 			// Check unconditional driver rollback blocks (e.g. Laravel) even before requiring SSH/config if possible,
 			// while still loading config when present so guarded drivers inspect DEPLOY_DISABLE_ROLLBACK.
-			if mode, _ := drv.RollbackPolicy(); mode == drivers.RollbackForbidden {
-				_, err := drivers.EvaluateRollback(drv, &config.Config{Force: force})
+			if drv.Rollback.Mode == driver.RollbackForbidden {
+				_, err := server.EvaluateRollback(drv, true, force)
 				return err
 			}
 
@@ -241,7 +241,7 @@ func newRollbackCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandl
 			if err != nil {
 				return err
 			}
-			decision, err := drivers.EvaluateRollback(drv, cfg)
+			decision, err := server.EvaluateRollback(drv, cfg.DisableRollback, cfg.Force)
 			if err != nil {
 				return err
 			}
@@ -252,7 +252,7 @@ func newRollbackCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandl
 	return cmd
 }
 
-func newSSLCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
+func newSSLCmd(drv *driver.Driver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
 	var force bool
 	var email string
 	cmd := &cobra.Command{
@@ -275,7 +275,7 @@ func newSSLCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers) 
 	return cmd
 }
 
-func newLogsCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
+func newLogsCmd(drv *driver.Driver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
 	var flags LogsFlags
 	cmd := &cobra.Command{
 		Use:   "logs",
@@ -302,7 +302,7 @@ func newLogsCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers)
 	return cmd
 }
 
-func newDestroyCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
+func newDestroyCmd(drv *driver.Driver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "destroy",
@@ -320,7 +320,7 @@ func newDestroyCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandle
 	return cmd
 }
 
-func newCleanupCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
+func newCleanupCmd(drv *driver.Driver, global *GlobalOptions, h CommandHandlers) *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "cleanup",
@@ -338,7 +338,7 @@ func newCleanupCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandle
 	return cmd
 }
 
-func runDefaultSetup(_ context.Context, drv drivers.AppDriver, global *GlobalOptions, flags SetupFlags) error {
+func runDefaultSetup(_ context.Context, drv *driver.Driver, global *GlobalOptions, flags SetupFlags) error {
 	projectDir, err := global.ResolveProjectDir()
 	if err != nil {
 		return fmt.Errorf("resolve working directory: %w", err)
@@ -364,7 +364,7 @@ func runDefaultSetup(_ context.Context, drv drivers.AppDriver, global *GlobalOpt
 		return err
 	}
 
-	fmt.Fprintf(out, "Scaffolded %d %s deployment file(s):\n", len(res.WrittenFiles), drv.Name())
+	fmt.Fprintf(out, "Scaffolded %d %s deployment file(s):\n", len(res.WrittenFiles), drv.Name)
 	for _, f := range res.WrittenFiles {
 		fmt.Fprintf(out, "  + %s\n", f)
 	}
@@ -418,7 +418,7 @@ func openHostClient(ctx context.Context, cfg *config.Config, global *GlobalOptio
 	return server.WrapTransport(cli), nil
 }
 
-func runDefaultCheck(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config, appEnv map[string]string, projectDir string) error {
+func runDefaultCheck(ctx context.Context, drv *driver.Driver, global *GlobalOptions, cfg *config.Config, appEnv map[string]string, projectDir string) error {
 	cli, err := openHostClient(ctx, cfg, global)
 	if err != nil {
 		return err
@@ -435,7 +435,7 @@ func runDefaultCheck(ctx context.Context, drv drivers.AppDriver, global *GlobalO
 	})
 }
 
-func runDefaultInit(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config, appEnv map[string]string, projectDir string) error {
+func runDefaultInit(ctx context.Context, drv *driver.Driver, global *GlobalOptions, cfg *config.Config, appEnv map[string]string, projectDir string) error {
 	cli, err := openHostClient(ctx, cfg, global)
 	if err != nil {
 		return err
@@ -454,7 +454,7 @@ func runDefaultInit(ctx context.Context, drv drivers.AppDriver, global *GlobalOp
 	})
 }
 
-func runDefaultDeploy(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config, appEnv map[string]string, projectDir string) error {
+func runDefaultDeploy(ctx context.Context, drv *driver.Driver, global *GlobalOptions, cfg *config.Config, appEnv map[string]string, projectDir string) error {
 	cli, err := openHostClient(ctx, cfg, global)
 	if err != nil {
 		return err
@@ -474,7 +474,7 @@ func runDefaultDeploy(ctx context.Context, drv drivers.AppDriver, global *Global
 	})
 }
 
-func runDefaultStatus(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config, flags StatusFlags) error {
+func runDefaultStatus(ctx context.Context, drv *driver.Driver, global *GlobalOptions, cfg *config.Config, flags StatusFlags) error {
 	cli, err := openHostClient(ctx, cfg, global)
 	if err != nil {
 		return err
@@ -492,7 +492,7 @@ func runDefaultStatus(ctx context.Context, drv drivers.AppDriver, global *Global
 	return err
 }
 
-func runDefaultSSL(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config) error {
+func runDefaultSSL(ctx context.Context, drv *driver.Driver, global *GlobalOptions, cfg *config.Config) error {
 	projectDir, err := global.ResolveProjectDir()
 	if err != nil {
 		return err
@@ -514,7 +514,7 @@ func runDefaultSSL(ctx context.Context, drv drivers.AppDriver, global *GlobalOpt
 	})
 }
 
-func runDefaultLogs(ctx context.Context, _ drivers.AppDriver, global *GlobalOptions, cfg *config.Config, flags LogsFlags) error {
+func runDefaultLogs(ctx context.Context, _ *driver.Driver, global *GlobalOptions, cfg *config.Config, flags LogsFlags) error {
 	cli, err := openHostClient(ctx, cfg, global)
 	if err != nil {
 		return err
@@ -533,24 +533,29 @@ func runDefaultLogs(ctx context.Context, _ drivers.AppDriver, global *GlobalOpti
 	})
 }
 
-func runDefaultRollback(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config, _ drivers.RollbackDecision) error {
+func runDefaultRollback(ctx context.Context, drv *driver.Driver, global *GlobalOptions, cfg *config.Config, _ server.RollbackDecision) error {
 	cli, err := openHostClient(ctx, cfg, global)
 	if err != nil {
 		return err
 	}
 	defer cli.Close()
 
+	projectDir, err := global.ResolveProjectDir()
+	if err != nil {
+		return err
+	}
 	return server.RunRollback(ctx, server.RollbackOptions{
-		Driver:  drv,
-		Config:  cfg,
-		Client:  cli,
-		Console: ui.NewConsole(global.Stdout(), global.NoTTY),
-		In:      global.Stdin(),
-		NoTTY:   global.NoTTY,
+		Driver:     drv,
+		Config:     cfg,
+		ProjectDir: projectDir,
+		Client:     cli,
+		Console:    ui.NewConsole(global.Stdout(), global.NoTTY),
+		In:         global.Stdin(),
+		NoTTY:      global.NoTTY,
 	})
 }
 
-func runDefaultDestroy(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config) error {
+func runDefaultDestroy(ctx context.Context, drv *driver.Driver, global *GlobalOptions, cfg *config.Config) error {
 	cli, err := openHostClient(ctx, cfg, global)
 	if err != nil {
 		return err
@@ -567,7 +572,7 @@ func runDefaultDestroy(ctx context.Context, drv drivers.AppDriver, global *Globa
 	})
 }
 
-func runDefaultCleanup(ctx context.Context, drv drivers.AppDriver, global *GlobalOptions, cfg *config.Config) error {
+func runDefaultCleanup(ctx context.Context, drv *driver.Driver, global *GlobalOptions, cfg *config.Config) error {
 	cli, err := openHostClient(ctx, cfg, global)
 	if err != nil {
 		return err

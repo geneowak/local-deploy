@@ -365,16 +365,16 @@ services:
 	}
 }
 
-func TestValidateFile_AllEmbeddedExamplesPass(t *testing.T) {
-	for _, app := range []string{"laravel", "spa", "go"} {
-		path := filepath.Join("..", "..", "examples", app, "docker-compose.deploy.yml")
-		if _, err := os.Stat(path); err != nil {
-			t.Fatalf("missing %s: %v", path, err)
-		}
-		if _, err := compose.ValidateFile(context.Background(), path, compose.ValidationOptions{
-			ProjectName: app + "-example",
-		}); err != nil {
-			t.Fatalf("examples/%s/docker-compose.deploy.yml failed validation: %v", app, err)
-		}
+// Every driver's scaffold compose file is validated by drivertest; this covers file I/O.
+func TestValidateFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "docker-compose.deploy.yml")
+	if err := os.WriteFile(path, []byte("services:\n  app:\n    build: .\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := compose.ValidateFile(context.Background(), path, compose.ValidationOptions{ProjectName: "example"}); err != nil {
+		t.Fatalf("ValidateFile: %v", err)
+	}
+	if _, err := compose.ValidateFile(context.Background(), path+".missing", compose.ValidationOptions{}); err == nil {
+		t.Fatal("ValidateFile on a missing file succeeded")
 	}
 }

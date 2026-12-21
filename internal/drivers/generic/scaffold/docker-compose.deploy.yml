@@ -1,0 +1,21 @@
+services:
+  app:
+    build: .
+    # Persistent files go under ./data, which lives next to the site on the server:
+    # volumes:
+    #   - ./data/uploads:/app/uploads
+    # depends_on:
+    #   - postgres
+
+  # Optional backing service (internal Docker network only; never publish 0.0.0.0 ports):
+  # postgres:
+  #   image: postgres:17-alpine
+  #   environment:
+  #     POSTGRES_DB: ${DB_NAME:-app}
+  #     POSTGRES_USER: ${DB_USER:-app}
+  #     POSTGRES_PASSWORD: ${DB_PASSWORD}
+  #   volumes:
+  #     - postgres_data:/var/lib/postgresql/data
+
+# volumes:
+#   postgres_data:

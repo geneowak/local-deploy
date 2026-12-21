@@ -1,65 +1,99 @@
+// Package proxy configures the reverse proxy on the deployment host: one site per domain,
+// an upstream that points at the live blue/green slot, and Let's Encrypt certificates.
+//
+// Nginx is the only implementation. It renders a driver's templates (overlaid with any
+// project overrides), streams the files to the host over stdin, and installs them with a
+// single sudo script that runs `nginx -t` and restores the previous files on failure.
 package proxy
 
 import (
 	"context"
-	"fmt"
+	"errors"
+	"io/fs"
+	"strings"
 	"time"
-
-	"github.com/geneowak/local-deploy/internal/config"
-	"github.com/geneowak/local-deploy/internal/drivers"
 )
 
-// Runner is the minimal remote execution interface required by ReverseProxy implementations.
+// Template file names every template set provides.
+const (
+	UpstreamTemplate = "upstream.conf.tmpl"
+	SiteHTTPTemplate = "site_http.conf.tmpl"
+	SiteTLSTemplate  = "site_ssl.conf.tmpl"
+)
+
+// Templates lists the template files every driver must provide.
+var Templates = []string{UpstreamTemplate, SiteHTTPTemplate, SiteTLSTemplate}
+
+// Runner runs commands on the deployment host. *remote.Client satisfies it.
 type Runner interface {
 	Run(ctx context.Context, command string) (string, error)
 	RunSudo(ctx context.Context, command string) (string, error)
+	WriteFile(ctx context.Context, name string, data []byte, perm fs.FileMode) error
 }
 
-// SiteConfig supplies domain, routing, and template resolution settings for a deployed site.
-type SiteConfig struct {
-	Driver            drivers.AppDriver
-	ProjectDir        string
-	NginxTemplateDir  string
+// Site is one site's proxy configuration.
+type Site struct {
 	Domain            string
-	SanitizedDomain   string
-	DomainAliases     []string
-	RedirectAliases   bool
-	ActivePort        int
-	HealthPath        string
+	Name              string // file-system safe site name (the sanitized domain)
+	Aliases           []string
+	RedirectAliases   bool // redirect aliases to Domain instead of serving them
+	Port              int  // host port of the live slot
 	ClientMaxBodySize string
-	SSLEmail          string
-	EnableSSL         bool
+	TLS               bool   // render the HTTPS site template
+	Templates         fs.FS  // the three template files; see WithOverrides
+	StagingDir        string // host directory the SSH user can write, used to upload files
 }
 
-// Status reports live reverse-proxy health and TLS certificate metadata for `status` and `check`.
+// Status describes the proxy on the host and the site's certificate.
 type Status struct {
 	ServiceActive  bool      `json:"service_active"`
 	SiteConfigured bool      `json:"site_configured"`
 	CertExists     bool      `json:"cert_exists"`
-	CertExpiresAt  time.Time `json:"cert_expires_at,omitempty"`
+	CertExpiresAt  time.Time `json:"cert_expires_at,omitzero"`
 }
 
-// ReverseProxy isolates host webserver provisioning, blue/green upstream switching, SSL setup,
-// and teardown so core server orchestration stays decoupled from Nginx specifics.
-type ReverseProxy interface {
-	Name() string
-	ValidateTemplates(site SiteConfig) error
-	Install(ctx context.Context, runner Runner, cfg *config.Config) error
-	SetupSite(ctx context.Context, runner Runner, site SiteConfig) error
-	SwitchUpstream(ctx context.Context, runner Runner, site SiteConfig) error
-	SetupSSL(ctx context.Context, runner Runner, site SiteConfig) error
-	RemoveSite(ctx context.Context, runner Runner, sanitizedDomain string) error
-	SiteFilesExist(ctx context.Context, runner Runner, sanitizedDomain string) (bool, error)
-	DeleteCert(ctx context.Context, runner Runner, primaryDomain string) error
-	CheckStatus(ctx context.Context, runner Runner, primaryDomain, sanitizedDomain string) (Status, error)
+// Proxy manages the reverse proxy on the host.
+type Proxy interface {
+	// Install installs the proxy and certbot if needed. It is idempotent.
+	Install(ctx context.Context) error
+	// ApplySite writes the site's upstream and site files and reloads the proxy.
+	ApplySite(ctx context.Context, site Site) error
+	// SwitchUpstream points the site's upstream at site.Port and reloads the proxy.
+	SwitchUpstream(ctx context.Context, site Site) error
+	// EnableTLS obtains or renews a certificate for the site's domains, then applies
+	// the HTTPS site configuration.
+	EnableTLS(ctx context.Context, site Site, email string) error
+	// RemoveSite removes the site's files and reloads the proxy. Certificates are kept.
+	RemoveSite(ctx context.Context, name string) error
+	// DeleteCertificate deletes the certificate for domain, if there is one.
+	DeleteCertificate(ctx context.Context, domain string) error
+	// Status reports whether the proxy runs, whether the site is configured, and its certificate.
+	Status(ctx context.Context, domain, name string) (Status, error)
 }
 
-// New returns the ReverseProxy implementation for webServerName ("nginx" in v1).
-func New(webServerName string) (ReverseProxy, error) {
-	switch webServerName {
-	case "", config.DefaultWebServer:
-		return NewNginx(), nil
-	default:
-		return nil, fmt.Errorf("unsupported webserver %q: only %q is supported in v1", webServerName, config.DefaultWebServer)
+// WithOverrides returns a template set in which files present in overrides replace those
+// in base. A nil overrides returns base.
+func WithOverrides(base, overrides fs.FS) fs.FS {
+	if overrides == nil {
+		return base
 	}
+	return overlay{top: overrides, base: base}
+}
+
+type overlay struct{ top, base fs.FS }
+
+func (o overlay) Open(name string) (fs.File, error) {
+	f, err := o.top.Open(name)
+	if err == nil {
+		return f, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	return o.base.Open(name)
+}
+
+// quote returns s as a single POSIX shell word.
+func quote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

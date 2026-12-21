@@ -12,7 +12,8 @@ import (
 
 	"github.com/geneowak/local-deploy/cmd"
 	"github.com/geneowak/local-deploy/internal/config"
-	"github.com/geneowak/local-deploy/internal/drivers"
+	"github.com/geneowak/local-deploy/internal/driver"
+	"github.com/geneowak/local-deploy/internal/server"
 )
 
 func writeTempDeployEnv(t *testing.T, dir, name, extra string) {
@@ -70,11 +71,11 @@ func TestSetupAndDeployFlagPropagation(t *testing.T) {
 	var gotVerbose bool
 
 	handlers := cmd.DefaultHandlers()
-	handlers.Setup = func(_ context.Context, _ drivers.AppDriver, _ *cmd.GlobalOptions, f cmd.SetupFlags) error {
+	handlers.Setup = func(_ context.Context, _ *driver.Driver, _ *cmd.GlobalOptions, f cmd.SetupFlags) error {
 		gotSetup = f
 		return nil
 	}
-	handlers.Deploy = func(_ context.Context, _ drivers.AppDriver, g *cmd.GlobalOptions, cfg *config.Config, _ map[string]string, _ string) error {
+	handlers.Deploy = func(_ context.Context, _ *driver.Driver, g *cmd.GlobalOptions, cfg *config.Config, _ map[string]string, _ string) error {
 		gotDeployCfg = cfg
 		gotVerbose = g.Verbose
 		return nil
@@ -149,10 +150,10 @@ func TestRollbackCLIGuardsAcrossDrivers(t *testing.T) {
 	dir := t.TempDir()
 	writeTempDeployEnv(t, dir, ".env.deploy.production", "")
 
-	var lastDecision drivers.RollbackDecision
+	var lastDecision server.RollbackDecision
 	called := false
 	handlers := cmd.DefaultHandlers()
-	handlers.Rollback = func(_ context.Context, _ drivers.AppDriver, _ *cmd.GlobalOptions, _ *config.Config, dec drivers.RollbackDecision) error {
+	handlers.Rollback = func(_ context.Context, _ *driver.Driver, _ *cmd.GlobalOptions, _ *config.Config, dec server.RollbackDecision) error {
 		called = true
 		lastDecision = dec
 		return nil
@@ -182,7 +183,7 @@ func TestRollbackCLIGuardsAcrossDrivers(t *testing.T) {
 	if err := r3.Execute(); err != nil {
 		t.Fatalf("expected unlocked + forced go rollback to reach handler, got: %v", err)
 	}
-	if !called || !lastDecision.RequiresMigrationWarningConfirm {
+	if !called || !lastDecision.ConfirmMigration {
 		t.Fatalf("expected migration warning prompt requirement on Go rollback, got called=%v decision=%+v", called, lastDecision)
 	}
 
@@ -193,7 +194,7 @@ func TestRollbackCLIGuardsAcrossDrivers(t *testing.T) {
 	if err := r4.Execute(); err != nil {
 		t.Fatalf("expected spa rollback to reach handler, got: %v", err)
 	}
-	if !called || !lastDecision.RequiresStandardConfirm || lastDecision.RequiresMigrationWarningConfirm {
+	if !called || !lastDecision.ConfirmStandard || lastDecision.ConfirmMigration {
 		t.Fatalf("unexpected SPA rollback decision: %+v", lastDecision)
 	}
 }
@@ -204,43 +205,43 @@ func TestRemainingSubcommandsRouteFlagsAndConfig(t *testing.T) {
 
 	var hit []string
 	h := cmd.DefaultHandlers()
-	h.Check = func(_ context.Context, _ drivers.AppDriver, _ *cmd.GlobalOptions, cfg *config.Config, _ map[string]string, _ string) error {
+	h.Check = func(_ context.Context, _ *driver.Driver, _ *cmd.GlobalOptions, cfg *config.Config, _ map[string]string, _ string) error {
 		if cfg.AllowPublicPorts {
 			hit = append(hit, "check")
 		}
 		return nil
 	}
-	h.Init = func(_ context.Context, _ drivers.AppDriver, _ *cmd.GlobalOptions, cfg *config.Config, _ map[string]string, _ string) error {
+	h.Init = func(_ context.Context, _ *driver.Driver, _ *cmd.GlobalOptions, cfg *config.Config, _ map[string]string, _ string) error {
 		if !cfg.UFW && cfg.Force {
 			hit = append(hit, "init")
 		}
 		return nil
 	}
-	h.Status = func(_ context.Context, _ drivers.AppDriver, _ *cmd.GlobalOptions, _ *config.Config, f cmd.StatusFlags) error {
+	h.Status = func(_ context.Context, _ *driver.Driver, _ *cmd.GlobalOptions, _ *config.Config, f cmd.StatusFlags) error {
 		if f.JSON {
 			hit = append(hit, "status")
 		}
 		return nil
 	}
-	h.SSL = func(_ context.Context, _ drivers.AppDriver, _ *cmd.GlobalOptions, cfg *config.Config) error {
+	h.SSL = func(_ context.Context, _ *driver.Driver, _ *cmd.GlobalOptions, cfg *config.Config) error {
 		if cfg.SSLEmail == "sec@find-mass.com" && cfg.Force {
 			hit = append(hit, "ssl")
 		}
 		return nil
 	}
-	h.Logs = func(_ context.Context, _ drivers.AppDriver, _ *cmd.GlobalOptions, _ *config.Config, f cmd.LogsFlags) error {
+	h.Logs = func(_ context.Context, _ *driver.Driver, _ *cmd.GlobalOptions, _ *config.Config, f cmd.LogsFlags) error {
 		if f.Follow && f.Tail == 50 && f.Service == "redis" {
 			hit = append(hit, "logs")
 		}
 		return nil
 	}
-	h.Destroy = func(_ context.Context, _ drivers.AppDriver, _ *cmd.GlobalOptions, cfg *config.Config) error {
+	h.Destroy = func(_ context.Context, _ *driver.Driver, _ *cmd.GlobalOptions, cfg *config.Config) error {
 		if cfg.Force {
 			hit = append(hit, "destroy")
 		}
 		return nil
 	}
-	h.Cleanup = func(_ context.Context, _ drivers.AppDriver, _ *cmd.GlobalOptions, cfg *config.Config) error {
+	h.Cleanup = func(_ context.Context, _ *driver.Driver, _ *cmd.GlobalOptions, cfg *config.Config) error {
 		if cfg.Force {
 			hit = append(hit, "cleanup")
 		}

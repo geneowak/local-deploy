@@ -12,7 +12,7 @@ import (
 
 	"github.com/geneowak/local-deploy/internal/compose"
 	"github.com/geneowak/local-deploy/internal/config"
-	"github.com/geneowak/local-deploy/internal/drivers"
+	"github.com/geneowak/local-deploy/internal/driver"
 	"github.com/geneowak/local-deploy/internal/proxy"
 	"github.com/geneowak/local-deploy/internal/transport"
 	"github.com/geneowak/local-deploy/internal/ui"
@@ -23,13 +23,13 @@ type ImageTransferFunc func(ctx context.Context, exporter transport.ImageExporte
 
 // DeployOptions configures a zero-downtime blue-green deployment run.
 type DeployOptions struct {
-	Driver      drivers.AppDriver
+	Driver      *driver.Driver
 	Config      *config.Config
 	AppEnv      map[string]string
 	ProjectDir  string
 	LocalDocker LocalDocker
 	Client      HostClient
-	Proxy       proxy.ReverseProxy
+	Proxy       proxy.Proxy
 	Transfer    ImageTransferFunc
 	NowUTC      func() time.Time
 	Console     *ui.Console
@@ -46,11 +46,7 @@ func RunDeploy(ctx context.Context, opts DeployOptions) error {
 	}
 	revProxy := opts.Proxy
 	if revProxy == nil {
-		var err error
-		revProxy, err = proxy.New(opts.Config.WebServer)
-		if err != nil {
-			return err
-		}
+		revProxy = proxy.NewNginx(opts.Client)
 	}
 	localDocker := opts.LocalDocker
 	if localDocker == nil {
@@ -67,7 +63,7 @@ func RunDeploy(ctx context.Context, opts DeployOptions) error {
 
 	// 1. Validate local project files, build args, Compose port safety, and local Docker daemon.
 	con.Stepf("Validating project configuration and Compose services")
-	artifacts, err := validateLocalProject(ctx, opts.Driver, opts.Config, opts.AppEnv, opts.ProjectDir, revProxy, con)
+	artifacts, err := validateLocalProject(ctx, opts.Driver, opts.Config, opts.AppEnv, opts.ProjectDir, con)
 	if err != nil {
 		return err
 	}
@@ -80,7 +76,7 @@ func RunDeploy(ctx context.Context, opts DeployOptions) error {
 		if opts.NoTTY {
 			return errors.New("refusing interactive `deploy` prompt when --no-tty / CI mode is active; pass --force to confirm")
 		}
-		prompt := fmt.Sprintf("Deploy %s application to %s (%s)?", opts.Driver.Name(), opts.Config.Domain, opts.Config.Host)
+		prompt := fmt.Sprintf("Deploy %s application to %s (%s)?", opts.Driver.Name, opts.Config.Domain, opts.Config.Host)
 		ok, err := ui.ConfirmYesNo(opts.In, con.Writer(), prompt)
 		if err != nil {
 			return err
@@ -143,7 +139,7 @@ func RunDeploy(ctx context.Context, opts DeployOptions) error {
 	state := existingState
 	if state == nil {
 		state = &State{
-			AppType:         opts.Driver.Name(),
+			AppType:         opts.Driver.Name,
 			WebServer:       opts.Config.WebServer,
 			Status:          StatusInitialized,
 			Domain:          opts.Config.Domain,
@@ -181,7 +177,7 @@ func RunDeploy(ctx context.Context, opts DeployOptions) error {
 	if err := WriteRemoteFile(ctx, opts.Client, path.Join(appDir, "docker-compose.yml"), transformed.YAML, "0644"); err != nil {
 		return err
 	}
-	if err := opts.Driver.PrepareServer(ctx, opts.Client, opts.Config, opts.AppEnv, transformed.BindMountPaths); err != nil {
+	if err := preparePaths(ctx, opts.Client, opts.Config, hostPaths(opts.Driver, transformed.BindMountPaths)); err != nil {
 		return err
 	}
 
@@ -241,7 +237,7 @@ func RunDeploy(ctx context.Context, opts DeployOptions) error {
 
 	// 11. Switch host reverse proxy (restoring full site config automatically if recovering from `destroy`
 	//     or if domain aliases / redirect settings changed).
-	con.Stepf("Switching %s upstream traffic to %s (port %d)", revProxy.Name(), targetSlot, targetPort)
+	con.Stepf("Switching %s upstream traffic to %s (port %d)", "nginx", targetSlot, targetPort)
 	if err := cutoverReverseProxy(ctx, opts.Client, revProxy, opts.Driver, opts.Config, opts.ProjectDir, state, targetPort); err != nil {
 		return abortFailedTargetSlot(ctx, opts.Client, appDir, targetSlot, targetService, err, con)
 	}
@@ -337,7 +333,7 @@ func defaultImageTransfer(
 func syncRemoteSharedEnv(
 	ctx context.Context,
 	client HostClient,
-	drv drivers.AppDriver,
+	drv *driver.Driver,
 	appDir string,
 	incomingAppEnv map[string]string,
 	con *ui.Console,
@@ -356,7 +352,7 @@ func syncRemoteSharedEnv(
 		}
 	}
 
-	merged := config.MergeServerEnv(existingMap, incomingAppEnv, drv.OnEnvMerge)
+	merged := config.MergeServerEnv(existingMap, incomingAppEnv, drv.Hooks.MergeEnv)
 	if len(merged.Added) > 0 {
 		con.Infof("Env added: %s", strings.Join(merged.Added, ", "))
 	}
@@ -377,34 +373,30 @@ func syncRemoteSharedEnv(
 func cutoverReverseProxy(
 	ctx context.Context,
 	client HostClient,
-	revProxy proxy.ReverseProxy,
-	drv drivers.AppDriver,
+	revProxy proxy.Proxy,
+	drv *driver.Driver,
 	cfg *config.Config,
 	projectDir string,
 	state *State,
 	targetPort int,
 ) error {
-	sitePresent, err := revProxy.SiteFilesExist(ctx, client, cfg.SanitizedDomain)
+	st, err := revProxy.Status(ctx, cfg.Domain, cfg.SanitizedDomain)
 	if err != nil {
 		return err
 	}
+	sitePresent := st.SiteConfigured
 
 	aliasesChanged := !reflect.DeepEqual(state.DomainAliases, cfg.DomainAliases) || state.RedirectAliases != cfg.RedirectAliases
 	needsFullSite := !sitePresent || state.Status == StatusDestroyed || state.Status == StatusInitialized || aliasesChanged
 
-	enableSSL := false
-	if state.SSLEnabled {
-		if st, sErr := revProxy.CheckStatus(ctx, client, cfg.Domain, cfg.SanitizedDomain); sErr == nil && st.CertExists {
-			enableSSL = true
-		}
-	}
+	enableSSL := state.SSLEnabled && st.CertExists
 
-	site := buildSiteConfig(drv, cfg, projectDir, targetPort, enableSSL)
+	site := proxySite(cfg, Templates(drv, cfg, projectDir), targetPort, enableSSL)
 	if needsFullSite {
 		state.SSLEnabled = enableSSL
-		return revProxy.SetupSite(ctx, client, site)
+		return revProxy.ApplySite(ctx, site)
 	}
-	return revProxy.SwitchUpstream(ctx, client, site)
+	return revProxy.SwitchUpstream(ctx, site)
 }
 
 func abortFailedTargetSlot(
@@ -440,9 +432,8 @@ func abortFailedTargetSlot(
 	return cause
 }
 
-func isRollbackEnabled(drv drivers.AppDriver, cfg *config.Config) bool {
-	mode, _ := drv.RollbackPolicy()
-	if mode == drivers.RollbackForbidden {
+func isRollbackEnabled(drv *driver.Driver, cfg *config.Config) bool {
+	if drv.Rollback.Mode == driver.RollbackForbidden {
 		return false
 	}
 	return !cfg.DisableRollback

@@ -1,208 +1,80 @@
+// Package laravel is the driver for Laravel applications (PHP-FPM and nginx in one image,
+// with optional queue and scheduler sidecars).
 package laravel
 
 import (
-	"context"
 	"embed"
-	"fmt"
-	"io/fs"
-	"path"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/geneowak/local-deploy/examples"
-	"github.com/geneowak/local-deploy/internal/config"
-	"github.com/geneowak/local-deploy/internal/drivers"
+	"github.com/geneowak/local-deploy/internal/driver"
 )
 
 //go:embed nginx/*.tmpl
-var nginxTemplatesFS embed.FS
+var templates embed.FS
 
-func init() {
-	drivers.Register(New())
-}
+//go:embed all:scaffold
+var scaffold embed.FS
 
-// Driver implements drivers.AppDriver for Laravel applications.
-type Driver struct{}
-
-func New() *Driver {
-	return &Driver{}
-}
-
-func (d *Driver) Name() string {
-	return "laravel"
-}
-
-func (d *Driver) Description() string {
-	return "Deploy a Laravel application (PHP-FPM + Nginx + Queue/Cron support)"
-}
-
-func (d *Driver) Defaults() config.Defaults {
-	return config.Defaults{
+// Driver deploys Laravel applications.
+var Driver = driver.Driver{
+	Name:        "laravel",
+	Description: "Laravel application (PHP-FPM + nginx, optional queue and scheduler sidecars)",
+	Defaults: driver.Defaults{
 		ContainerPort:     8080,
 		ContainerUID:      1337,
 		ContainerGID:      1000,
 		HealthPath:        "/up",
 		ClientMaxBodySize: "50m",
 		StopGracePeriod:   65 * time.Second,
-		DisableRollback:   true,
-	}
+	},
+	Rollback: driver.RollbackPolicy{
+		Mode:   driver.RollbackForbidden,
+		Reason: "Laravel runs database migrations on start, so an older release may not match the schema; fix forward with a new deploy",
+	},
+	BuildArgPrefixes: []string{"VITE_"},
+	RequiredEnv:      []string{"APP_KEY", "APP_URL"},
+	// storage/ is bind-mounted from data/storage. Each directory the app writes into is
+	// listed, because ownership is never applied recursively.
+	Paths: []driver.Path{
+		{Rel: "data/storage", Kind: driver.Dir, Mode: 0o775},
+		{Rel: "data/storage/app", Kind: driver.Dir, Mode: 0o775},
+		{Rel: "data/storage/app/public", Kind: driver.Dir, Mode: 0o775},
+		{Rel: "data/storage/framework", Kind: driver.Dir, Mode: 0o775},
+		{Rel: "data/storage/framework/cache", Kind: driver.Dir, Mode: 0o775},
+		{Rel: "data/storage/framework/sessions", Kind: driver.Dir, Mode: 0o775},
+		{Rel: "data/storage/framework/views", Kind: driver.Dir, Mode: 0o775},
+		{Rel: "data/storage/logs", Kind: driver.Dir, Mode: 0o775},
+	},
+	Templates: driver.MustSub(templates, "nginx"),
+	Scaffold:  driver.MustSub(scaffold, "scaffold"),
+	Hooks: driver.Hooks{
+		Validate: validate,
+		MergeEnv: keepPreviousAppKey,
+	},
 }
 
-func (d *Driver) RollbackPolicy() (drivers.RollbackMode, string) {
-	return drivers.RollbackForbidden,
-		"Laravel runs database migrations on container entry (php artisan migrate --force), so rolling back can break database schema compatibility; fix forward by running `local-deploy laravel deploy`"
+func validate(env map[string]string) ([]string, error) {
+	if strings.EqualFold(strings.TrimSpace(env["APP_ENV"]), "production") && strings.EqualFold(strings.TrimSpace(env["APP_DEBUG"]), "true") {
+		return []string{"APP_DEBUG=true with APP_ENV=production shows stack traces, and possibly secrets, to visitors"}, nil
+	}
+	return nil, nil
 }
 
-func (d *Driver) ProxyTemplates(webserver string) (fs.FS, error) {
-	if webserver != "nginx" {
-		return nil, fmt.Errorf("laravel driver does not bundle templates for webserver %q", webserver)
-	}
-	return fs.Sub(nginxTemplatesFS, "nginx")
-}
-
-func (d *Driver) ExtractBuildArgs(
-	appEnv map[string]string,
-	extraBuildArgs []string,
-	dockerfileContent string,
-) (map[string]string, []string, error) {
-	args, err := drivers.CollectPrefixedBuildArgs(appEnv, []string{"VITE_"}, extraBuildArgs, dockerfileContent)
-	if err != nil {
-		return nil, nil, err
-	}
-	var warnings []string
-	for k := range args {
-		upper := strings.ToUpper(k)
-		if strings.HasPrefix(upper, "VITE_") && (strings.Contains(upper, "SECRET") || strings.Contains(upper, "PRIVATE")) {
-			warnings = append(warnings, fmt.Sprintf("%s is compiled into public client-side JavaScript bundles; verify it does not contain a server secret", k))
-		}
-	}
-	sort.Strings(warnings)
-	return args, warnings, nil
-}
-
-func (d *Driver) ValidateConfig(_ *config.Config, appEnv map[string]string, _ string) ([]string, error) {
-	var missing []string
-	if strings.TrimSpace(appEnv["APP_KEY"]) == "" {
-		missing = append(missing, "APP_KEY")
-	}
-	if strings.TrimSpace(appEnv["APP_URL"]) == "" {
-		missing = append(missing, "APP_URL")
-	}
-	if len(missing) > 0 {
-		return nil, fmt.Errorf("laravel configuration missing required variable(s): %s", strings.Join(missing, ", "))
-	}
-
-	var warnings []string
-	if strings.EqualFold(strings.TrimSpace(appEnv["APP_ENV"]), "production") &&
-		strings.EqualFold(strings.TrimSpace(appEnv["APP_DEBUG"]), "true") {
-		warnings = append(warnings, "APP_ENV=production has APP_DEBUG=true enabled; stack traces and secrets may be exposed publicly")
-	}
-	return warnings, nil
-}
-
-// OnEnvMerge rotates a changed APP_KEY into comma-separated APP_PREVIOUS_KEYS without duplicates
-// so Laravel can continue decrypting existing cookies/payloads seamlessly across key rotations.
-func (d *Driver) OnEnvMerge(existing, incoming map[string]string) (map[string]string, []string) {
-	merged := make(map[string]string, len(existing)+len(incoming)+1)
-	for k, v := range existing {
-		merged[k] = v
-	}
-	for k, v := range incoming {
-		merged[k] = v
-	}
-
-	oldKey := strings.TrimSpace(existing["APP_KEY"])
-	newKey := strings.TrimSpace(incoming["APP_KEY"])
+// keepPreviousAppKey adds a replaced APP_KEY to APP_PREVIOUS_KEYS, so Laravel can still
+// decrypt cookies and payloads encrypted with the old key.
+func keepPreviousAppKey(previous, merged map[string]string) []string {
+	oldKey, newKey := strings.TrimSpace(previous["APP_KEY"]), strings.TrimSpace(merged["APP_KEY"])
 	if oldKey == "" || newKey == "" || oldKey == newKey {
-		return merged, nil
+		return nil
 	}
-
-	basePrev := existing["APP_PREVIOUS_KEYS"]
-	if incPrev, ok := incoming["APP_PREVIOUS_KEYS"]; ok && strings.TrimSpace(incPrev) != "" {
-		basePrev = incPrev
-	}
-
-	seen := map[string]bool{newKey: true}
-	rotated := []string{oldKey}
-	seen[oldKey] = true
-
-	for _, part := range strings.Split(basePrev, ",") {
-		k := strings.TrimSpace(part)
-		if k != "" && !seen[k] {
-			seen[k] = true
-			rotated = append(rotated, k)
+	keys := []string{oldKey}
+	for k := range strings.SplitSeq(merged["APP_PREVIOUS_KEYS"], ",") {
+		if k = strings.TrimSpace(k); k != "" && k != newKey && k != oldKey && !slices.Contains(keys, k) {
+			keys = append(keys, k)
 		}
 	}
-
-	merged["APP_PREVIOUS_KEYS"] = strings.Join(rotated, ",")
-	return merged, []string{"Rotated previous APP_KEY into APP_PREVIOUS_KEYS"}
-}
-
-// PrepareServer pre-creates persistent Laravel storage directories and pre-touches any bind-mounted
-// SQLite database file with non-root container ownership before `docker compose up` runs.
-func (d *Driver) PrepareServer(
-	ctx context.Context,
-	runner drivers.RemoteRunner,
-	cfg *config.Config,
-	_ map[string]string,
-	composePaths []string,
-) error {
-	appDir := cfg.AppDeployDir()
-	storageDirs := []string{
-		path.Join(appDir, "data/storage/app/public"),
-		path.Join(appDir, "data/storage/framework/sessions"),
-		path.Join(appDir, "data/storage/framework/views"),
-		path.Join(appDir, "data/storage/framework/cache"),
-		path.Join(appDir, "data/storage/logs"),
-	}
-
-	var quotedDirs []string
-	for _, dir := range storageDirs {
-		quotedDirs = append(quotedDirs, shellSingleQuote(dir))
-	}
-	mkdirCmd := fmt.Sprintf(
-		"mkdir -p %s && chown -R %d:%d %s",
-		strings.Join(quotedDirs, " "),
-		cfg.ContainerUID,
-		cfg.ContainerGID,
-		shellSingleQuote(path.Join(appDir, "data")),
-	)
-	if _, err := runner.RunSudo(ctx, mkdirCmd); err != nil {
-		return fmt.Errorf("prepare laravel storage directories: %w", err)
-	}
-
-	for _, hostPath := range composePaths {
-		cleanPath := strings.TrimSpace(hostPath)
-		if !strings.HasSuffix(strings.ToLower(cleanPath), ".sqlite") {
-			continue
-		}
-		if !strings.HasPrefix(cleanPath, "/") {
-			cleanPath = path.Join(appDir, cleanPath)
-		}
-		parentDir := path.Dir(cleanPath)
-		sqliteCmd := fmt.Sprintf(
-			"mkdir -p %s && touch %s && chmod 0664 %s && chown %d:%d %s %s",
-			shellSingleQuote(parentDir),
-			shellSingleQuote(cleanPath),
-			shellSingleQuote(cleanPath),
-			cfg.ContainerUID,
-			cfg.ContainerGID,
-			shellSingleQuote(parentDir),
-			shellSingleQuote(cleanPath),
-		)
-		if _, err := runner.RunSudo(ctx, sqliteCmd); err != nil {
-			return fmt.Errorf("prepare sqlite file %q: %w", cleanPath, err)
-		}
-	}
-
-	return nil
-}
-
-func (d *Driver) ExampleFS() fs.FS {
-	return examples.SubFS("laravel")
-}
-
-func shellSingleQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+	merged["APP_PREVIOUS_KEYS"] = strings.Join(keys, ",")
+	return []string{"APP_KEY changed: the previous key was added to APP_PREVIOUS_KEYS"}
 }

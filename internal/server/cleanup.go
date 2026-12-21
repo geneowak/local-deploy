@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/geneowak/local-deploy/internal/config"
-	"github.com/geneowak/local-deploy/internal/drivers"
+	"github.com/geneowak/local-deploy/internal/driver"
 	"github.com/geneowak/local-deploy/internal/proxy"
 	"github.com/geneowak/local-deploy/internal/transport"
 	"github.com/geneowak/local-deploy/internal/ui"
@@ -17,10 +17,10 @@ import (
 
 // CleanupOptions configures irreversible site purge (`local-deploy <app> cleanup`).
 type CleanupOptions struct {
-	Driver  drivers.AppDriver
+	Driver  *driver.Driver
 	Config  *config.Config
 	Client  HostClient
-	Proxy   proxy.ReverseProxy
+	Proxy   proxy.Proxy
 	Console *ui.Console
 	In      io.Reader
 	NoTTY   bool
@@ -36,11 +36,7 @@ func RunCleanup(ctx context.Context, opts CleanupOptions) error {
 	}
 	revProxy := opts.Proxy
 	if revProxy == nil {
-		var err error
-		revProxy, err = proxy.New(opts.Config.WebServer)
-		if err != nil {
-			return err
-		}
+		revProxy = proxy.NewNginx(opts.Client)
 	}
 
 	appDir, err := verifiedCleanupDir(opts.Config)
@@ -87,7 +83,7 @@ func RunCleanup(ctx context.Context, opts CleanupOptions) error {
 	}
 
 	con.Stepf("Deleting Let's Encrypt certificates for %s (if present)", opts.Config.Domain)
-	if err := revProxy.DeleteCert(ctx, opts.Client, opts.Config.Domain); err != nil {
+	if err := revProxy.DeleteCertificate(ctx, opts.Config.Domain); err != nil {
 		return err
 	}
 
@@ -103,12 +99,12 @@ func RunCleanup(ctx context.Context, opts CleanupOptions) error {
 func verifyDestroyCompleted(
 	ctx context.Context,
 	client HostClient,
-	revProxy proxy.ReverseProxy,
-	drv drivers.AppDriver,
+	revProxy proxy.Proxy,
+	drv *driver.Driver,
 	cfg *config.Config,
 	appDir string,
 ) error {
-	destroyHint := fmt.Sprintf("run `local-deploy %s destroy` first before running `cleanup`", drv.Name())
+	destroyHint := fmt.Sprintf("run `local-deploy %s destroy` first before running `cleanup`", drv.Name)
 
 	state, err := LoadState(ctx, client, appDir)
 	if err != nil {
@@ -143,12 +139,13 @@ func verifyDestroyCompleted(
 		)
 	}
 
-	sitePresent, err := revProxy.SiteFilesExist(ctx, client, cfg.SanitizedDomain)
+	st, err := revProxy.Status(ctx, cfg.Domain, cfg.SanitizedDomain)
+	sitePresent := st.SiteConfigured
 	if err != nil {
 		return err
 	}
 	if sitePresent {
-		return fmt.Errorf("cleanup blocked: %s site/upstream configuration files still exist for %q; %s", revProxy.Name(), cfg.Domain, destroyHint)
+		return fmt.Errorf("cleanup blocked: %s site/upstream configuration files still exist for %q; %s", "nginx", cfg.Domain, destroyHint)
 	}
 
 	return nil

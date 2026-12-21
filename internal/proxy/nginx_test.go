@@ -3,30 +3,122 @@ package proxy_test
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
+	"io/fs"
 	"strings"
 	"testing"
+	"testing/fstest"
 
-	"github.com/geneowak/local-deploy/internal/config"
-	"github.com/geneowak/local-deploy/internal/drivers"
-	_ "github.com/geneowak/local-deploy/internal/drivers/go"
-	_ "github.com/geneowak/local-deploy/internal/drivers/laravel"
-	_ "github.com/geneowak/local-deploy/internal/drivers/spa"
 	"github.com/geneowak/local-deploy/internal/proxy"
 )
 
-type recordedRunner struct {
-	cmds     []string
-	sudoCmds []string
-	runOut   map[string]string
-	sudoOut  string
-	failSudo bool
+var templates = fstest.MapFS{
+	"upstream.conf.tmpl":  {Data: []byte("upstream {{.SanitizedDomain}}-backend { server 127.0.0.1:{{.ActivePort}}; } # {{.UnderscoreDomain}}\n")},
+	"site_http.conf.tmpl": {Data: []byte("http names={{.ServerNames}} aliases={{.AliasServerNames}} redirect={{.RedirectAliases}} body={{.ClientMaxBodySize}}\n")},
+	"site_ssl.conf.tmpl":  {Data: []byte("https {{.Domain}} {{range .DomainAliases}}[{{.}}]{{end}}\n")},
 }
 
-func (r *recordedRunner) Run(_ context.Context, cmd string) (string, error) {
-	r.cmds = append(r.cmds, cmd)
-	for sub, out := range r.runOut {
+func testSite() proxy.Site {
+	return proxy.Site{
+		Domain: "example.com", Name: "example-com", Aliases: []string{"www.example.com"}, RedirectAliases: true,
+		Port: 8081, ClientMaxBodySize: "20m", Templates: templates, StagingDir: "/opt/deployments/example-com/.nginx",
+	}
+}
+
+func TestRender(t *testing.T) {
+	site := testSite()
+	files, err := proxy.Render(site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files.Upstream != "upstream example-com-backend { server 127.0.0.1:8081; } # example_com\n" {
+		t.Errorf("upstream = %q", files.Upstream)
+	}
+	if files.Site != "http names=example.com aliases=www.example.com redirect=true body=20m\n" {
+		t.Errorf("site = %q", files.Site)
+	}
+
+	site.RedirectAliases = false
+	files, _ = proxy.Render(site)
+	if !strings.Contains(files.Site, "names=example.com www.example.com ") {
+		t.Errorf("aliases served directly should join server_name: %q", files.Site)
+	}
+
+	site.TLS = true
+	files, _ = proxy.Render(site)
+	if files.Site != "https example.com [www.example.com]\n" {
+		t.Errorf("TLS site = %q", files.Site)
+	}
+}
+
+func TestRender_Errors(t *testing.T) {
+	cases := map[string]fs.FS{
+		"nil templates":     nil,
+		"missing template":  fstest.MapFS{"upstream.conf.tmpl": templates["upstream.conf.tmpl"]},
+		"unknown field":     withFile("site_http.conf.tmpl", "{{.Nope}}"),
+		"bad syntax":        withFile("site_http.conf.tmpl", "{{if}}"),
+		"missing ssl (TLS)": fstest.MapFS{"upstream.conf.tmpl": templates["upstream.conf.tmpl"], "site_http.conf.tmpl": templates["site_http.conf.tmpl"]},
+	}
+	for name, fsys := range cases {
+		site := testSite()
+		site.Templates = fsys
+		if err := proxy.ValidateTemplates(site); err == nil {
+			t.Errorf("%s: ValidateTemplates succeeded", name)
+		}
+	}
+	if err := proxy.ValidateTemplates(testSite()); err != nil {
+		t.Fatalf("valid templates: %v", err)
+	}
+}
+
+func withFile(name, content string) fstest.MapFS {
+	m := fstest.MapFS{}
+	for k, v := range templates {
+		m[k] = v
+	}
+	m[name] = &fstest.MapFile{Data: []byte(content)}
+	return m
+}
+
+func TestWithOverrides(t *testing.T) {
+	overrides := fstest.MapFS{"site_http.conf.tmpl": {Data: []byte("custom {{.Domain}}:{{.ActivePort}}\n")}}
+	site := testSite()
+	site.Templates = proxy.WithOverrides(templates, overrides)
+	files, err := proxy.Render(site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files.Site != "custom example.com:8081\n" || !strings.HasPrefix(files.Upstream, "upstream example-com-backend") {
+		t.Fatalf("overlay: %+v", files)
+	}
+	if proxy.WithOverrides(templates, nil) == nil {
+		t.Fatal("nil overrides must return base")
+	}
+	broken := proxy.WithOverrides(templates, errFS{})
+	if _, err := broken.Open("upstream.conf.tmpl"); err == nil {
+		t.Fatal("errors other than not-exist must not fall through to base")
+	}
+}
+
+type errFS struct{}
+
+func (errFS) Open(string) (fs.File, error) { return nil, fs.ErrPermission }
+
+// fakeHost records commands and staged files.
+type fakeHost struct {
+	runs, sudos []string
+	written     map[string]string
+	runOut      map[string]string
+	sudoOut     string
+	sudoErr     error
+}
+
+func newFakeHost() *fakeHost {
+	return &fakeHost{written: map[string]string{}, runOut: map[string]string{}}
+}
+
+func (h *fakeHost) Run(_ context.Context, cmd string) (string, error) {
+	h.runs = append(h.runs, cmd)
+	for sub, out := range h.runOut {
 		if strings.Contains(cmd, sub) {
 			return out, nil
 		}
@@ -34,131 +126,127 @@ func (r *recordedRunner) Run(_ context.Context, cmd string) (string, error) {
 	return "", nil
 }
 
-func (r *recordedRunner) RunSudo(_ context.Context, cmd string) (string, error) {
-	r.sudoCmds = append(r.sudoCmds, cmd)
-	if r.failSudo {
-		return "", errors.New("nginx -t failed")
-	}
-	return r.sudoOut, nil
+func (h *fakeHost) RunSudo(_ context.Context, cmd string) (string, error) {
+	h.sudos = append(h.sudos, cmd)
+	return h.sudoOut, h.sudoErr
 }
 
-func TestNewProxyAndDriverTemplatesPlusProjectOverride(t *testing.T) {
-	if _, err := proxy.New("caddy"); err == nil {
-		t.Fatal("expected unsupported webserver error")
+func (h *fakeHost) WriteFile(_ context.Context, name string, data []byte, perm fs.FileMode) error {
+	if perm != 0o644 {
+		return errors.New("unexpected mode")
 	}
-	p, err := proxy.New("nginx")
-	if err != nil || p.Name() != "nginx" {
-		t.Fatalf("New(nginx) = %v, %v", p, err)
-	}
-	ng := p.(*proxy.Nginx)
+	h.written[name] = string(data)
+	return nil
+}
 
-	// 1. Validate embedded templates across all 3 drivers with aliases enabled.
-	for _, drv := range drivers.All() {
-		site := proxy.SiteConfig{
-			Driver:            drv,
-			Domain:            "find-mass.com",
-			SanitizedDomain:   "find-mass-com",
-			DomainAliases:     []string{"www.find-mass.com"},
-			RedirectAliases:   true,
-			ActivePort:        8080,
-			HealthPath:        drv.Defaults().HealthPath,
-			ClientMaxBodySize: drv.Defaults().ClientMaxBodySize,
-		}
-		if err := ng.ValidateTemplates(site); err != nil {
-			t.Fatalf("%s ValidateTemplates failed: %v", drv.Name(), err)
-		}
-	}
-
-	// 2. Project-local .deploy/nginx/site_http.conf.tmpl overrides driver default while upstream falls back.
-	projectDir := t.TempDir()
-	overrideDir := filepath.Join(projectDir, ".deploy", "nginx")
-	if err := os.MkdirAll(overrideDir, 0o755); err != nil {
+func TestNginx_ApplySite(t *testing.T) {
+	host := newFakeHost()
+	if err := proxy.NewNginx(host).ApplySite(t.Context(), testSite()); err != nil {
 		t.Fatal(err)
 	}
-	customHTTP := "# CUSTOM PROJECT OVERRIDE FOR {{.Domain}} ON PORT {{.ActivePort}}\n"
-	if err := os.WriteFile(filepath.Join(overrideDir, "site_http.conf.tmpl"), []byte(customHTTP), 0o644); err != nil {
-		t.Fatal(err)
+	// H-09: content travels via WriteFile (stdin), never inside the sudo command line.
+	if len(host.written) != 2 || !strings.Contains(host.written["/opt/deployments/example-com/.nginx/site.conf"], "names=example.com") {
+		t.Fatalf("staged files = %v", host.written)
 	}
-
-	laravelDrv, _ := drivers.Get("laravel")
-	site := proxy.SiteConfig{
-		Driver:          laravelDrv,
-		ProjectDir:      projectDir,
-		Domain:          "find-mass.com",
-		SanitizedDomain: "find-mass-com",
-		ActivePort:      8082,
+	script := host.sudos[0]
+	for _, want := range []string{
+		"install -m 0644 -o root -g root '/opt/deployments/example-com/.nginx/upstream.conf' '/etc/nginx/conf.d/example-com-upstream.conf'",
+		"install -m 0644 -o root -g root '/opt/deployments/example-com/.nginx/site.conf' '/etc/nginx/sites-available/example-com.conf'",
+		"ln -sfn '/etc/nginx/sites-available/example-com.conf' '/etc/nginx/sites-enabled/example-com.conf'",
+		"if ! nginx -t; then if [ -f '/etc/nginx/conf.d/example-com-upstream.conf.local-deploy.bak' ]; then mv -f",
+		"systemctl reload nginx",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("apply script lacks %q:\n%s", want, script)
+		}
 	}
-
-	renderedHTTP, err := ng.RenderTemplate(site, "site_http.conf.tmpl")
-	if err != nil {
-		t.Fatalf("RenderTemplate override error: %v", err)
-	}
-	if !strings.Contains(renderedHTTP, "# CUSTOM PROJECT OVERRIDE FOR find-mass.com ON PORT 8082") {
-		t.Fatalf("project override was not applied:\n%s", renderedHTTP)
-	}
-
-	renderedUpstream, err := ng.RenderTemplate(site, "upstream.conf.tmpl")
-	if err != nil || !strings.Contains(renderedUpstream, "127.0.0.1:8082") {
-		t.Fatalf("fallback embedded upstream failed: %v\n%s", err, renderedUpstream)
+	if strings.Contains(script, "names=example.com") {
+		t.Fatal("file content leaked into the sudo command")
 	}
 }
 
-func TestNginxLifecycleCommandsAndCertStatus(t *testing.T) {
-	ng := proxy.NewNginx()
-	spaDrv, _ := drivers.Get("spa")
-	runner := &recordedRunner{
-		runOut: map[string]string{
-			"systemctl is-active nginx": "active\n",
-			"PRESENT":                   "PRESENT\n",
-		},
-		sudoOut: "notAfter=Feb 11 23:59:59 2027 GMT\n",
+func TestNginx_SwitchUpstream(t *testing.T) {
+	host := newFakeHost()
+	if err := proxy.NewNginx(host).SwitchUpstream(t.Context(), testSite()); err != nil {
+		t.Fatal(err)
 	}
+	if len(host.written) != 1 || strings.Contains(host.sudos[0], "ln -sfn") || strings.Contains(host.sudos[0], "sites-available") {
+		t.Fatalf("SwitchUpstream must only touch the upstream: %v\n%s", host.written, host.sudos[0])
+	}
+}
 
-	if err := ng.Install(context.Background(), runner, &config.Config{}); err != nil {
-		t.Fatalf("Install error: %v", err)
+func TestNginx_EnableTLS(t *testing.T) {
+	host := newFakeHost()
+	if err := proxy.NewNginx(host).EnableTLS(t.Context(), testSite(), "ops@example.com"); err != nil {
+		t.Fatal(err)
 	}
+	want := "certbot certonly --nginx --non-interactive --agree-tos --keep-until-expiring --expand --email 'ops@example.com' -d 'example.com' -d 'www.example.com'"
+	if host.sudos[0] != want {
+		t.Fatalf("certbot = %q", host.sudos[0])
+	}
+	if !strings.HasPrefix(host.written["/opt/deployments/example-com/.nginx/site.conf"], "https example.com") {
+		t.Fatalf("TLS site not applied: %v", host.written)
+	}
+}
 
-	site := proxy.SiteConfig{
-		Driver:          spaDrv,
-		Domain:          "app.example.com",
-		SanitizedDomain: "app-example-com",
-		DomainAliases:   []string{"www.app.example.com"},
-		RedirectAliases: true,
-		ActivePort:      8080,
-		SSLEmail:        "ops@example.com",
-	}
+func TestNginx_StatusRemoveAndDelete(t *testing.T) {
+	host := newFakeHost()
+	host.runOut["systemctl is-active nginx"] = "active\n"
+	host.runOut["sites-enabled"] = "present\n"
+	host.sudoOut = "notAfter=Feb 11 23:59:59 2027 GMT\n"
+	ng := proxy.NewNginx(host)
 
-	if err := ng.SetupSite(context.Background(), runner, site); err != nil {
-		t.Fatalf("SetupSite error: %v", err)
-	}
-	if err := ng.SwitchUpstream(context.Background(), runner, site); err != nil {
-		t.Fatalf("SwitchUpstream error: %v", err)
-	}
-	if err := ng.SetupSSL(context.Background(), runner, site); err != nil {
-		t.Fatalf("SetupSSL error: %v", err)
-	}
-
-	// Verify SAN certbot invocation included both primary domain and www alias, plus nginx -t backup rollback logic.
-	joinedSudo := strings.Join(runner.sudoCmds, "\n")
-	if !strings.Contains(joinedSudo, "certbot certonly --nginx") ||
-		!strings.Contains(joinedSudo, "'app.example.com'") ||
-		!strings.Contains(joinedSudo, "'www.app.example.com'") ||
-		!strings.Contains(joinedSudo, "if ! nginx -t; then") {
-		t.Fatalf("unexpected sudo commands:\n%s", joinedSudo)
-	}
-
-	st, err := ng.CheckStatus(context.Background(), runner, "app.example.com", "app-example-com")
+	st, err := ng.Status(t.Context(), "example.com", "example-com")
 	if err != nil {
-		t.Fatalf("CheckStatus error: %v", err)
+		t.Fatal(err)
 	}
 	if !st.ServiceActive || !st.SiteConfigured || !st.CertExists || st.CertExpiresAt.Year() != 2027 {
-		t.Fatalf("unexpected status: %+v", st)
+		t.Fatalf("Status = %+v", st)
 	}
 
-	if err := ng.RemoveSite(context.Background(), runner, "app-example-com"); err != nil {
-		t.Fatalf("RemoveSite error: %v", err)
+	host.sudoOut = ""
+	host.runOut = map[string]string{}
+	if st, _ := ng.Status(t.Context(), "example.com", "example-com"); st.ServiceActive || st.SiteConfigured || st.CertExists {
+		t.Fatalf("empty Status = %+v", st)
 	}
-	if err := ng.DeleteCert(context.Background(), runner, "app.example.com"); err != nil {
-		t.Fatalf("DeleteCert error: %v", err)
+
+	if err := ng.RemoveSite(t.Context(), "example-com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ng.DeleteCertificate(t.Context(), "example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ng.Install(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(host.sudos, "\n")
+	for _, want := range []string{"rm -f '/etc/nginx/sites-enabled/example-com.conf'", "certbot delete --non-interactive --cert-name 'example.com'", "apt-get install"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in:\n%s", want, joined)
+		}
+	}
+}
+
+func TestNginx_Errors(t *testing.T) {
+	host := newFakeHost()
+	host.sudoErr = errors.New("nginx: [emerg] unknown directive")
+	ng := proxy.NewNginx(host)
+	site := testSite()
+	checks := map[string]error{
+		"ApplySite":         ng.ApplySite(t.Context(), site),
+		"SwitchUpstream":    ng.SwitchUpstream(t.Context(), site),
+		"EnableTLS":         ng.EnableTLS(t.Context(), site, "a@b.c"),
+		"RemoveSite":        ng.RemoveSite(t.Context(), "example-com"),
+		"DeleteCertificate": ng.DeleteCertificate(t.Context(), "example.com"),
+		"Install":           ng.Install(t.Context()),
+	}
+	for name, err := range checks {
+		if err == nil {
+			t.Errorf("%s succeeded despite a sudo failure", name)
+		}
+	}
+	site.StagingDir = ""
+	if err := proxy.NewNginx(newFakeHost()).ApplySite(t.Context(), site); err == nil {
+		t.Fatal("ApplySite without a staging directory succeeded")
 	}
 }

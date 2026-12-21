@@ -3,8 +3,9 @@ package config
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/dotenv"
@@ -12,9 +13,9 @@ import (
 
 const DeployEnvPrefix = "DEPLOY_"
 
-// EnvMergeHook allows an AppDriver to inspect and transform merged server env vars
-// (for example, rotating a changed Laravel APP_KEY into APP_PREVIOUS_KEYS).
-type EnvMergeHook func(existing, incoming map[string]string) (merged map[string]string, notes []string)
+// MergeHook adjusts a merged server env in place and returns notes for the user. previous is
+// the server's env before the merge. A hook must not delete keys. See driver.Hooks.MergeEnv.
+type MergeHook func(previous, merged map[string]string) (notes []string)
 
 // MergeResult captures the outcome of merging local application env vars into a
 // remote server's shared/.env without ever recording secret values in log summaries.
@@ -67,87 +68,48 @@ func SplitDeployAndAppEnv(all map[string]string) (deployEnv, appEnv map[string]s
 	return deployEnv, appEnv
 }
 
-// MergeServerEnv safely merges incoming application variables into an existing server .env map:
-//   - New keys are added.
-//   - Changed keys are updated.
-//   - Keys present only on the server are retained (never deleted).
-//   - DEPLOY_* keys are stripped defensively so tool config never leaks into shared/.env.
-//   - Optional driver hook runs after base merge (e.g. APP_KEY rotation).
-func MergeServerEnv(existing, incoming map[string]string, hook EnvMergeHook) MergeResult {
-	cleanExisting := stripDeployKeys(existing)
-	cleanIncoming := stripDeployKeys(incoming)
-
-	merged := make(map[string]string, len(cleanExisting)+len(cleanIncoming))
-	var added, updated, retained, unchanged []string
-
-	for k, v := range cleanExisting {
-		merged[k] = v
-		if _, ok := cleanIncoming[k]; !ok {
-			retained = append(retained, k)
-		}
-	}
-
-	for k, incVal := range cleanIncoming {
-		if oldVal, exists := cleanExisting[k]; !exists {
-			merged[k] = incVal
-			added = append(added, k)
-		} else if oldVal != incVal {
-			merged[k] = incVal
-			updated = append(updated, k)
-		} else {
-			unchanged = append(unchanged, k)
-		}
-	}
+// MergeServerEnv merges the local application env into the server's shared/.env:
+//   - new keys are added and changed keys are updated;
+//   - keys that only the server has are kept (never deleted);
+//   - DEPLOY_* keys are dropped, so tool settings never reach the app;
+//   - hook, if non-nil, then adjusts the result (e.g. Laravel's APP_PREVIOUS_KEYS).
+//
+// The result lists key names only, so it is safe to print.
+func MergeServerEnv(existing, incoming map[string]string, hook MergeHook) MergeResult {
+	existing, incoming = stripDeployKeys(existing), stripDeployKeys(incoming)
+	merged := maps.Clone(existing)
+	maps.Copy(merged, incoming)
 
 	var notes []string
 	if hook != nil {
-		hookMerged, hookNotes := hook(cleanExisting, cleanIncoming)
-		if hookMerged != nil {
-			hookClean := stripDeployKeys(hookMerged)
-			// Reconcile added/updated tracking if the hook injected or adjusted keys (e.g. APP_PREVIOUS_KEYS).
-			for k, v := range hookClean {
-				oldVal, existed := cleanExisting[k]
-				prevMergedVal, wasInMerged := merged[k]
-				merged[k] = v
-				if !existed && !wasInMerged {
-					added = appendUnique(added, k)
-				} else if existed && oldVal != v && prevMergedVal != v {
-					updated = appendUnique(updated, k)
-					retained = removeKey(retained, k)
-					unchanged = removeKey(unchanged, k)
-				}
-			}
+		notes = hook(maps.Clone(existing), merged)
+		merged = stripDeployKeys(merged)
+	}
+
+	res := MergeResult{Merged: merged, Notes: notes}
+	for _, k := range slices.Sorted(maps.Keys(merged)) {
+		old, existed := existing[k]
+		_, local := incoming[k]
+		switch {
+		case !existed:
+			res.Added = append(res.Added, k)
+		case old != merged[k]:
+			res.Updated = append(res.Updated, k)
+		case local:
+			res.Unchanged = append(res.Unchanged, k)
+		default:
+			res.Retained = append(res.Retained, k)
 		}
-		notes = hookNotes
 	}
-
-	sort.Strings(added)
-	sort.Strings(updated)
-	sort.Strings(retained)
-	sort.Strings(unchanged)
-
-	return MergeResult{
-		Merged:    merged,
-		Added:     added,
-		Updated:   updated,
-		Retained:  retained,
-		Unchanged: unchanged,
-		Notes:     notes,
-	}
+	return res
 }
 
 // FormatEnvFile renders a deterministic, sorted .env file that round-trips losslessly
 // through ParseEnvBytes without unexpected variable expansion or comment truncation.
 func FormatEnvFile(env map[string]string) string {
 	clean := stripDeployKeys(env)
-	keys := make([]string, 0, len(clean))
-	for k := range clean {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
 	var b strings.Builder
-	for _, k := range keys {
+	for _, k := range slices.Sorted(maps.Keys(clean)) {
 		b.WriteString(k)
 		b.WriteByte('=')
 		b.WriteString(formatEnvValue(clean[k]))
@@ -209,25 +171,6 @@ func stripDeployKeys(in map[string]string) map[string]string {
 	for k, v := range in {
 		if !strings.HasPrefix(k, DeployEnvPrefix) {
 			out[k] = v
-		}
-	}
-	return out
-}
-
-func appendUnique(slice []string, item string) []string {
-	for _, s := range slice {
-		if s == item {
-			return slice
-		}
-	}
-	return append(slice, item)
-}
-
-func removeKey(slice []string, target string) []string {
-	out := slice[:0]
-	for _, s := range slice {
-		if s != target {
-			out = append(out, s)
 		}
 	}
 	return out

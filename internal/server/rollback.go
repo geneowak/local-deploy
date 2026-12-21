@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/geneowak/local-deploy/internal/config"
-	"github.com/geneowak/local-deploy/internal/drivers"
+	"github.com/geneowak/local-deploy/internal/driver"
 	"github.com/geneowak/local-deploy/internal/proxy"
 	"github.com/geneowak/local-deploy/internal/transport"
 	"github.com/geneowak/local-deploy/internal/ui"
@@ -18,19 +18,20 @@ import (
 
 // RollbackOptions configures `local-deploy <app> rollback`.
 type RollbackOptions struct {
-	Driver  drivers.AppDriver
-	Config  *config.Config
-	Client  HostClient
-	Proxy   proxy.ReverseProxy
-	Console *ui.Console
-	In      io.Reader
-	NoTTY   bool
+	Driver     *driver.Driver
+	Config     *config.Config
+	ProjectDir string // for .deploy/nginx overrides
+	Client     HostClient
+	Proxy      proxy.Proxy
+	Console    *ui.Console
+	In         io.Reader
+	NoTTY      bool
 }
 
 // RunRollback enforces the driver's migration-safety rollback policy and, when permitted,
 // performs a zero-downtime revert to the previous slot and syncs any ${APP_IMAGE} sidecars.
 func RunRollback(ctx context.Context, opts RollbackOptions) error {
-	decision, err := drivers.EvaluateRollback(opts.Driver, opts.Config)
+	decision, err := EvaluateRollback(opts.Driver, opts.Config.DisableRollback, opts.Config.Force)
 	if err != nil {
 		return err
 	}
@@ -41,17 +42,14 @@ func RunRollback(ctx context.Context, opts RollbackOptions) error {
 	}
 	revProxy := opts.Proxy
 	if revProxy == nil {
-		revProxy, err = proxy.New(opts.Config.WebServer)
-		if err != nil {
-			return err
-		}
+		revProxy = proxy.NewNginx(opts.Client)
 	}
 
-	if decision.RequiresMigrationWarningConfirm {
+	if decision.ConfirmMigration {
 		if opts.NoTTY {
 			return errors.New("guarded rollback requires interactive confirmation of database migration risks and cannot run with --no-tty")
 		}
-		con.Warnf("%s", decision.MigrationWarningMessage)
+		con.Warnf("%s", decision.MigrationWarning)
 		ok, cErr := ui.ConfirmYesNo(opts.In, con.Writer(), "Proceed with rollback despite potential database migration incompatibility?")
 		if cErr != nil {
 			return cErr
@@ -59,7 +57,7 @@ func RunRollback(ctx context.Context, opts RollbackOptions) error {
 		if !ok {
 			return ui.ErrAborted
 		}
-	} else if decision.RequiresStandardConfirm {
+	} else if decision.ConfirmStandard {
 		if opts.NoTTY {
 			return errors.New("refusing interactive `rollback` prompt when --no-tty / CI mode is active; pass --force to confirm")
 		}
@@ -129,9 +127,9 @@ func RunRollback(ctx context.Context, opts RollbackOptions) error {
 	}
 	con.Successf("Rollback slot %s healthy (%s)", targetSlot, latency.Round(time.Millisecond))
 
-	con.Stepf("Switching %s upstream back to %s (port %d)", revProxy.Name(), targetSlot, targetPort)
-	site := buildSiteConfig(opts.Driver, opts.Config, "", targetPort, state.SSLEnabled)
-	if err := revProxy.SwitchUpstream(ctx, opts.Client, site); err != nil {
+	con.Stepf("Switching %s upstream back to %s (port %d)", "nginx", targetSlot, targetPort)
+	site := proxySite(opts.Config, Templates(opts.Driver, opts.Config, opts.ProjectDir), targetPort, state.SSLEnabled)
+	if err := revProxy.SwitchUpstream(ctx, site); err != nil {
 		return err
 	}
 
