@@ -198,6 +198,15 @@ func TestCI_RefusedInCI(t *testing.T) {
 	if code := newTestApp(t, dir, "", nil).Main(t.Context(), []string{"ci", "setup"}); code != exitUsage {
 		t.Fatalf("setup without --provider = exit %d", code)
 	}
+	other := filepath.Join(t.TempDir(), "ci.env")
+	data, _ := os.ReadFile(filepath.Join(dir, ".env.deploy.production"))
+	if err := os.WriteFile(other, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ta = newTestApp(t, dir, "", nil)
+	if code := ta.Main(t.Context(), []string{"ci", "setup", "--provider", "github", "--config", other}); code != exitUsage || !strings.Contains(ta.err.String(), "pass -e") {
+		t.Fatalf("setup with an env file of no environment = exit %d:\n%s", code, ta.err.String())
+	}
 }
 
 func between(s, start, end string) string {

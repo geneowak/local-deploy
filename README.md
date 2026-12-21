@@ -560,34 +560,32 @@ or `--force` skips that):
 
 ## Deploying from CI
 
-Local deploys are the main use, but `deploy` also runs from CI. After the first local deploy,
-`local-deploy ci setup -e production --provider github` (or `gitlab`) prepares it: a deploy key
-restricted to this site, the CI config (the env file without credentials and runtime secrets), the
-host key pin, and with `--write-workflow` a workflow file. By hand, the rules are:
+Deploys from GitHub Actions or GitLab CI are optional: everything above works without them. CI runs
+the same `deploy`, after `init` and a first deploy from your machine:
 
-- Store the whole env file as a CI secret, write it to a temporary file **outside** the checkout, and
-  pass it with `--config`.
-- Pass credentials as environment variables rather than inside that file: `DEPLOY_SSH_KEY` (PEM or
-  base64-encoded PEM). A key set in both places is an error.
-- Run `init` locally first. It installs the [helper](#root-access-on-the-server), so CI deploys need
-  no sudo password. With `DEPLOY_PRIVILEGE=sudo`, pass `DEPLOY_SUDO_PASSWORD` too, unless sudo is
-  passwordless.
-- Pin the server's host key with `DEPLOY_SSH_KNOWN_HOSTS` (a `known_hosts` line copied from a machine
-  that already trusts the server). Never generate it with `ssh-keyscan` in the pipeline: that trusts
-  whichever host answers.
-- CI turns off prompts, so pass `--force` to confirm. See [Commands](#commands) for the other CI rules
-  and the exit codes.
+```sh
+local-deploy ci setup -e production --provider github --write-workflow --apply
+```
+
+That creates a deploy key that can only reach this site, pins the server's host key from your own
+verified connection, reduces the env file to a CI config without credentials or runtime secrets,
+stores the secrets with `gh` (or `glab`) and writes `.github/workflows/deploy-production.yml`:
 
 ```yaml
-- name: Deploy
+- uses: geneowak/local-deploy@v0.1.0
+  with:
+    version: v0.1.0
+    config: ${{ secrets.DEPLOY_CONFIG }}
+    args: deploy --force
   env:
     DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
     DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
-    ENV_FILE: ${{ secrets.ENV_DEPLOY_PRODUCTION }}
-  run: |
-    printf '%s\n' "$ENV_FILE" > "$RUNNER_TEMP/env.deploy"
-    local-deploy deploy --config "$RUNNER_TEMP/env.deploy" --force
 ```
+
+**[docs/ci.md](docs/ci.md)** is the guide. It covers GitHub Environments versus suffixed repository
+secrets (for GitHub Free private repositories, with their caveats), GitLab variables and the
+`templates/gitlab/deploy.yml` template, key rotation, network access, build caches and arm64
+runners, the security model and troubleshooting.
 
 ## Contributing
 

@@ -1,8 +1,8 @@
 //go:build e2e
 
 // Package e2e runs the local-deploy binary against a real host: init, deploys, a failed
-// release command, a deploy killed midway, rollback, destroy, cleanup and both privilege
-// modes, checking what nginx serves after each step.
+// release command, a deploy killed midway, rollback, deploys from CI with a restricted key,
+// destroy, cleanup and both privilege modes, checking what nginx serves after each step.
 //
 // By default the host is a container booting systemd (see testdata/host), which needs a
 // Docker that can run privileged containers (Docker Desktop, OrbStack, Colima or Linux):
@@ -59,6 +59,7 @@ func TestE2E(t *testing.T) {
 	bin := buildBinary(t)
 	p := newProject(t, tg, bin)
 	check := hostCheck{tg}
+	var secrets map[string]string // from the last ci setup or rotate
 
 	steps := []struct {
 		name string
@@ -116,6 +117,65 @@ func TestE2E(t *testing.T) {
 		{"rollback serves the previous release", func(t *testing.T) {
 			p.mustRun(t, nil, "rollback", "--force")
 			check.serves(t, "v3")
+		}},
+		{"ci setup: a CI deploy with the restricted key, the CI config and the host pin", func(t *testing.T) {
+			p.set("APP_VERSION", "v4-ci")
+			secrets = p.ciSetup(t, nil, "ci", "setup", "--provider", "github", "--secret-scope", "environment", "--force")
+			if _, ok := secrets["DEPLOY_SUDO_PASSWORD"]; ok || strings.Contains(secrets["DEPLOY_CONFIG"], "SSH_KEY_FILE") {
+				t.Fatalf("helper mode: unexpected secrets %v", slices.Sorted(maps.Keys(secrets)))
+			}
+			p.set("APP_VERSION", "v-local") // the CI config has its own copy: v4-ci
+			p.mustRunCI(t, secrets, "deploy", "--force")
+			check.serves(t, "v4-ci")
+			if st := p.status(t); st.State.Release.CIProvider != "ci" {
+				t.Fatalf("the release does not record CI: %+v", st.State)
+			}
+		}},
+		{"the CI key opens tunnels only to the site's health ports", func(t *testing.T) {
+			st := p.status(t)
+			live := st.State.BluePort
+			if st.State.ActiveSlot == "green" {
+				live = st.State.GreenPort
+			}
+			c, err := check.dial(t, []byte(secrets["DEPLOY_SSH_KEY"]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			conn, err := c.DialTCP(t.Context(), "127.0.0.1:"+strconv.Itoa(live))
+			if err != nil {
+				t.Fatalf("tunnel to the live health port %d: %v", live, err)
+			}
+			_ = conn.Close()
+			if _, err := c.DialTCP(t.Context(), "127.0.0.1:22"); err == nil || !strings.Contains(err.Error(), "prohibited") {
+				t.Fatalf("tunnel to port 22 = %v, want administratively prohibited", err)
+			}
+			if out, err := c.Run(t.Context(), "echo commands-run"); err != nil || out != "commands-run\n" {
+				t.Fatalf("a command with the CI key = %q, %v", out, err)
+			}
+		}},
+		{"ci rotate in sudo mode: a CI deploy with the sudo password secret", func(t *testing.T) {
+			old := secrets["DEPLOY_SSH_KEY"]
+			p.set("APP_VERSION", "v4-ci-sudo")
+			secrets = p.ciSetup(t, withSudo, "ci", "rotate", "--provider", "gitlab", "--privilege", "sudo", "--force")
+			if secrets["DEPLOY_SUDO_PASSWORD"] == "" || !strings.Contains(secrets["DEPLOY_CONFIG"], "DEPLOY_PRIVILEGE=sudo") {
+				t.Fatalf("sudo mode: secrets %v", slices.Sorted(maps.Keys(secrets)))
+			}
+			if c, err := check.dial(t, []byte(old)); err == nil {
+				c.Close()
+				t.Fatal("the rotated-out key still logs in")
+			}
+			p.mustRunCI(t, secrets, "deploy", "--force")
+			check.serves(t, "v4-ci-sudo")
+			if out := p.mustRun(t, nil, "ci", "list"); strings.Count(out, "SHA256:") != 1 {
+				t.Fatalf("ci list after rotate:\n%s", out)
+			}
+		}},
+		{"ci revoke removes the key", func(t *testing.T) {
+			p.mustRun(t, nil, "ci", "revoke", "--all")
+			if out, err := p.runCI(t, secrets, "status"); err == nil || !strings.Contains(out, "unable to authenticate") {
+				t.Fatalf("status with a revoked key = %v\n%s", err, out)
+			}
 		}},
 		{"destroy takes the site offline and deploy brings it back", func(t *testing.T) {
 			p.mustRun(t, nil, "destroy", "--force")
@@ -330,7 +390,10 @@ var withSudo = []string{"DEPLOY_SUDO_PASSWORD=" + sudoPassword}
 
 func (p *project) command(ctx context.Context, t *testing.T, extraEnv []string, args ...string) *exec.Cmd {
 	p.writeEnv(t)
-	cmd := exec.CommandContext(ctx, p.bin, append(args, "-e", "e2e")...)
+	if !slices.Contains(args, "--config") {
+		args = append(args, "-e", "e2e")
+	}
+	cmd := exec.CommandContext(ctx, p.bin, args...)
 	cmd.Dir = p.dir
 	// The run starts from the local workflow: no credentials and no CI in the environment,
 	// even when the test itself runs in CI. Steps that model CI add them back.
@@ -368,6 +431,58 @@ func (p *project) mustRun(t *testing.T, extraEnv []string, args ...string) strin
 	return out
 }
 
+// ciSetup runs `ci setup` or `ci rotate` with -o json and returns the secrets it created,
+// named as local-deploy reads them.
+func (p *project) ciSetup(t *testing.T, extraEnv []string, args ...string) map[string]string {
+	t.Helper()
+	cmd := p.command(t.Context(), t, extraEnv, append(args, "-o", "json")...)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	t.Logf("local-deploy %s:\n%s", strings.Join(args, " "), stderr.String())
+	if err != nil {
+		t.Fatalf("local-deploy %s: %v", strings.Join(args, " "), err)
+	}
+	var r struct {
+		CI struct {
+			Secrets []struct{ Name, Value string }
+		}
+	}
+	if err := json.Unmarshal(out, &r); err != nil {
+		t.Fatalf("ci JSON: %v\n%s", err, out)
+	}
+	secrets := map[string]string{}
+	for _, s := range r.CI.Secrets {
+		secrets[strings.TrimSuffix(s.Name, "_FILE")] = s.Value // GitLab's File variables
+	}
+	if secrets["DEPLOY_CONFIG"] == "" || secrets["DEPLOY_SSH_KEY"] == "" || secrets["DEPLOY_SSH_KNOWN_HOSTS"] == "" {
+		t.Fatalf("ci secrets: %v", slices.Sorted(maps.Keys(secrets)))
+	}
+	return secrets
+}
+
+// runCI runs local-deploy as a pipeline would, with the secrets from ciSetup: CI=true, the
+// CI config in a private file outside the project, and credentials in the environment.
+func (p *project) runCI(t *testing.T, secrets map[string]string, args ...string) (string, error) {
+	t.Helper()
+	config := filepath.Join(t.TempDir(), "ci.env")
+	writeFile(t, config, secrets["DEPLOY_CONFIG"], 0o600)
+	env := []string{"CI=true", "DEPLOY_SSH_KEY=" + secrets["DEPLOY_SSH_KEY"], "DEPLOY_SSH_KNOWN_HOSTS=" + secrets["DEPLOY_SSH_KNOWN_HOSTS"]}
+	if pw, ok := secrets["DEPLOY_SUDO_PASSWORD"]; ok {
+		env = append(env, "DEPLOY_SUDO_PASSWORD="+pw)
+	}
+	out, err := p.command(t.Context(), t, env, append(args, "--config", config)...).CombinedOutput()
+	t.Logf("local-deploy %s (as CI):\n%s", strings.Join(args, " "), out)
+	return string(out), err
+}
+
+func (p *project) mustRunCI(t *testing.T, secrets map[string]string, args ...string) {
+	t.Helper()
+	if _, err := p.runCI(t, secrets, args...); err != nil {
+		t.Fatalf("local-deploy %s (as CI): %v", strings.Join(args, " "), err)
+	}
+}
+
 // killDuring runs the command and kills it with SIGKILL once its output contains marker.
 func (p *project) killDuring(t *testing.T, marker string, args ...string) {
 	t.Helper()
@@ -398,6 +513,11 @@ type statusReport struct {
 	State       struct {
 		ActiveSlot  string `json:"active_slot"`
 		ActiveImage string `json:"active_image"`
+		BluePort    int    `json:"blue_port"`
+		GreenPort   int    `json:"green_port"`
+		Release     struct {
+			CIProvider string `json:"ci_provider"`
+		} `json:"release"`
 	} `json:"state"`
 }
 
@@ -423,6 +543,21 @@ type hostCheck struct{ tg target }
 
 func (h hostCheck) exec(t *testing.T, cmd string) (string, error) {
 	t.Helper()
+	key, err := os.ReadFile(h.tg.keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := h.dial(t, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	return c.Run(t.Context(), cmd)
+}
+
+// dial connects as the deploy user with the private key, such as a CI key.
+func (h hostCheck) dial(t *testing.T, key []byte) (*remote.Client, error) {
+	t.Helper()
 	known, err := os.ReadFile(h.tg.knownHostsFile)
 	if err != nil {
 		t.Fatal(err)
@@ -431,13 +566,8 @@ func (h hostCheck) exec(t *testing.T, cmd string) (string, error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := remote.Dial(t.Context(), remote.Options{Host: h.tg.host, Port: h.tg.port, User: h.tg.user,
-		Auth: remote.KeyAuth{KeyFile: h.tg.keyFile, AgentSocket: "/nonexistent"}, HostKeys: keys})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer c.Close()
-	return c.Run(t.Context(), cmd)
+	return remote.Dial(t.Context(), remote.Options{Host: h.tg.host, Port: h.tg.port, User: h.tg.user,
+		Auth: remote.KeyAuth{Key: key, AgentSocket: "/nonexistent"}, HostKeys: keys})
 }
 
 func (h hostCheck) run(t *testing.T, cmd string) string {

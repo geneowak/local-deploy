@@ -117,34 +117,19 @@ func (inv *invocation) ciSetup(c *cobra.Command, rotate bool, opts ciSetupOption
 		return usageError{ui.WithHint(errors.New("CI deploys through a ProxyJump host are not supported"),
 			"give the runner direct SSH access to the server; see the network section of "+ciGuide)}
 	}
-	env := inv.environment()
+	env, ok := inv.environment()
+	if !ok {
+		return usageError{fmt.Errorf("cannot tell the environment from %s: pass -e <env>", filepath.Base(inv.envFile))}
+	}
 
 	return inv.connected(ctx, s, func(conn Conn, d deploy.Deps) error {
 		ready, err := deploy.CIReady(ctx, d, s)
 		if err != nil {
 			return err
 		}
-
-		// The CI config. A runner has no ~/.ssh/config, so it gets the address it resolved.
-		values, err := config.ParseEnvFile(inv.envFile)
+		content, err := inv.ciConfig(s, ready, overrides, opts.full)
 		if err != nil {
 			return err
-		}
-		set := maps.Clone(overrides)
-		if cfg.HostName != "" && cfg.HostName != cfg.Host {
-			set["DEPLOY_HOST"] = cfg.HostName
-		}
-		if _, ok := values["DEPLOY_PORT"]; ok || cfg.Port != 22 {
-			set["DEPLOY_PORT"] = strconv.Itoa(cfg.Port)
-		}
-		content, dropped := ci.Config(values, ci.ConfigOptions{Set: set, KeepApp: func(k string) bool {
-			return opts.full || slices.Contains(ready.BuildArgs, k)
-		}})
-		kept, _ := config.ParseEnvBytes([]byte(content))
-		d.Console.Infof("The CI config holds %s.", strings.Join(slices.Sorted(maps.Keys(kept)), ", "))
-		if len(dropped) > 0 {
-			d.Console.Infof("It leaves out %s: credentials get secrets of their own, and runtime variables stay in the server's shared/.env.",
-				strings.Join(dropped, ", "))
 		}
 		question := fmt.Sprintf("Add a CI deploy key for %s to %s@%s?", cfg.Domain, cfg.User, cfg.Host)
 		if rotate {
@@ -174,10 +159,7 @@ func (inv *invocation) ciSetup(c *cobra.Command, rotate bool, opts ciSetupOption
 			return err
 		}
 		setup.Key = key.PrivateKey
-		report := &ciReport{Provider: setup.Provider, Scope: setup.Scope, Environment: env, Removed: key.Removed}
-		if installed := ci.Installed([]byte(key.Line), cfg.Domain); len(installed) == 1 {
-			report.Key = &installed[0]
-		}
+		report := &ciReport{Provider: setup.Provider, Scope: setup.Scope, Environment: env, Key: &key.Key, Removed: key.Removed}
 		inv.ciReport = report
 
 		if opts.writeWorkflow {
@@ -203,13 +185,43 @@ func (inv *invocation) ciSetup(c *cobra.Command, rotate bool, opts ciSetupOption
 	})
 }
 
-// environment names the environment for CI: -e, or the env file's suffix with --config.
-func (inv *invocation) environment() string {
+// environment names the environment for CI: -e, or the suffix of the env file's name.
+func (inv *invocation) environment() (string, bool) {
 	if inv.env != "" {
-		return inv.env
+		return inv.env, true
 	}
-	name, _ := strings.CutPrefix(filepath.Base(inv.envFile), config.EnvFilePrefix)
-	return name
+	name, ok := strings.CutPrefix(filepath.Base(inv.envFile), config.EnvFilePrefix)
+	return name, ok && name != ""
+}
+
+// ciConfig reduces the site's env file to the CI config and says which keys it holds.
+// set adds DEPLOY_* values, such as --privilege; full keeps the runtime variables.
+func (inv *invocation) ciConfig(s deploy.Site, ready *deploy.CIReadiness, set map[string]string, full bool) (string, error) {
+	values, err := config.ParseEnvFile(inv.envFile)
+	if err != nil {
+		return "", err
+	}
+	// A runner has no ~/.ssh/config, so it gets the address and port that it resolved.
+	set, cfg := maps.Clone(set), s.Config
+	if cfg.HostName != "" && cfg.HostName != cfg.Host {
+		set["DEPLOY_HOST"] = cfg.HostName
+	}
+	if _, ok := values["DEPLOY_PORT"]; ok || cfg.Port != 22 {
+		set["DEPLOY_PORT"] = strconv.Itoa(cfg.Port)
+	}
+	content, dropped := ci.Config(values, ci.ConfigOptions{Set: set, KeepApp: func(k string) bool {
+		return full || slices.Contains(ready.BuildArgs, k)
+	}})
+	kept, err := config.ParseEnvBytes([]byte(content))
+	if err != nil {
+		return "", err
+	}
+	inv.con.Infof("The CI config holds %s.", strings.Join(slices.Sorted(maps.Keys(kept)), ", "))
+	if len(dropped) > 0 {
+		inv.con.Infof("It leaves out %s: credentials get secrets of their own, and runtime variables stay in the server's shared/.env.",
+			strings.Join(dropped, ", "))
+	}
+	return content, nil
 }
 
 // secretScope resolves --secret-scope auto (Q-29): GitHub Environments for public

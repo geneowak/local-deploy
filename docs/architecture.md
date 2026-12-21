@@ -13,7 +13,8 @@ and what a deploy does step by step.
 | :--- | :--- |
 | `main` | Sets up signal handling and exits with the code `cli.App.Main` returns. |
 | `internal/cli` | Cobra wiring. Parses flags, loads the config, enforces the CI rules, connects over SSH, builds `deploy.Deps` and calls one `deploy` function per command. Prints `error:` and `hint:` lines and maps error kinds (`deploy.ErrPreflight`, …) to exit codes. |
-| `internal/deploy` | The engine: `Init`, `Check`, `Deploy`, `Status`, `Logs`, `Rollback`, `SSL`, `Destroy`, `Cleanup`. Talks to the server only through the `Host`, `Proxy` and `Docker` interfaces. |
+| `internal/deploy` | The engine: `Init`, `Check`, `Deploy`, `Status`, `Logs`, `Rollback`, `SSL`, `Destroy`, `Cleanup`, and the server side of the `ci` commands (`CIReady`, `InstallCIKey`, `CIKeys`, `RevokeCIKeys`). Talks to the server only through the `Host`, `Proxy` and `Docker` interfaces. |
+| `internal/ci` | CI deploys without any I/O: restricted deploy keys and `authorized_keys` editing, the CI config, the secrets per provider and scope with their `gh`/`glab` commands, and the workflow templates. The cli runs `gh` and `glab`; `deploy` writes `authorized_keys`. |
 | `internal/config` | Env-file parsing (isolated from the process env), the table of `DEPLOY_*` settings, env-file safety checks, the `~/.ssh/config` entry for `DEPLOY_HOST`, and the merge into the server's `shared/.env`. |
 | `internal/driver` | The driver API: a `Driver` is data (defaults, rollback policy, build-arg prefixes, paths, templates, scaffold) plus a few pure hooks. Standard library only. |
 | `internal/driver/drivertest` | The conformance suite every driver passes. |
@@ -31,9 +32,10 @@ and what a deploy does step by step.
 `architecture_test.go` enforces these rules on every `go test ./...` run:
 
 ```text
-cli ─► deploy ─► {compose, proxy, docker, driver, config, helper, ui}
+cli ─► deploy ─► {ci, compose, proxy, docker, driver, config, helper, ui}
 cli ─► {remote, setup}            (only cli connects; deploy sees a Host interface)
 setup ─► {config, driver, ui}
+ci ─► config
 remote, proxy ─► helper           (the script and its action names)
 drivers/<x> ─► driver             (a driver imports nothing else from internal/)
 driver ─► standard library only

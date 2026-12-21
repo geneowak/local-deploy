@@ -72,6 +72,7 @@ func CIReady(ctx context.Context, d Deps, s Site) (*CIReadiness, error) {
 
 // CIKey is a deploy key that InstallCIKey created.
 type CIKey struct {
+	ci.Key
 	PrivateKey []byte   // OpenSSH format; shown or stored once, never written to disk
 	Line       string   // its authorized_keys line
 	Removed    []ci.Key // the site's older keys, when replacing them
@@ -85,7 +86,7 @@ func InstallCIKey(ctx context.Context, d Deps, s Site, st *State, replace bool) 
 	if err != nil {
 		return nil, fmt.Errorf("create the deploy key: %w", err)
 	}
-	key := &CIKey{PrivateKey: priv, Line: line}
+	key := &CIKey{Key: ci.Installed([]byte(line), s.Config.Domain)[0], PrivateKey: priv, Line: line}
 	err = editAuthorizedKeys(ctx, d, s, func(content []byte) []byte {
 		if replace {
 			content, key.Removed = ci.Remove(content, s.Config.Domain, func(ci.Key) bool { return true })
