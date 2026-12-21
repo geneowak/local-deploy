@@ -42,8 +42,8 @@ func (d *Driver) Description() string {
 	return "Deploy a Go web service or API (static Alpine build -> non-root runtime)"
 }
 
-func (d *Driver) Defaults() config.DriverDefaults {
-	return config.DriverDefaults{
+func (d *Driver) Defaults() config.Defaults {
+	return config.Defaults{
 		ContainerPort:     8080,
 		ContainerUID:      65532,
 		ContainerGID:      65532,

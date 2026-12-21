@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 
 	"github.com/spf13/cobra"
 
@@ -65,18 +66,54 @@ func (g *GlobalOptions) ResolveProjectDir() (string, error) {
 	return os.Getwd()
 }
 
-// LoadDeployConfig loads and validates the target .env.deploy file for the given driver and CLI overrides.
-func (g *GlobalOptions) LoadDeployConfig(driver drivers.AppDriver, overrides config.CLIOverrides) (*config.Config, map[string]string, string, error) {
+// overrides are the command-line flags that adjust a loaded config.
+type overrides struct {
+	Platform         string
+	TransferMode     string
+	SSLEmail         string
+	KeepReleases     *int
+	UFW              *bool
+	AllowPublicPorts bool
+	Force            bool
+	SetupSSL         bool
+}
+
+func (o overrides) settings() map[string]string {
+	m := map[string]string{
+		"DEPLOY_PLATFORM":      o.Platform,
+		"DEPLOY_TRANSFER_MODE": o.TransferMode,
+		"DEPLOY_SSL_EMAIL":     o.SSLEmail,
+	}
+	if o.KeepReleases != nil {
+		m["DEPLOY_KEEP_RELEASES"] = strconv.Itoa(*o.KeepReleases)
+	}
+	if o.UFW != nil {
+		m["DEPLOY_UFW"] = strconv.FormatBool(*o.UFW)
+	}
+	return m
+}
+
+// LoadDeployConfig loads and validates the target env file for the given driver and CLI overrides.
+func (g *GlobalOptions) LoadDeployConfig(driver drivers.AppDriver, o overrides) (*config.Config, map[string]string, string, error) {
 	projectDir, err := g.ResolveProjectDir()
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("resolve working directory: %w", err)
 	}
-	envPath := config.ResolveEnvFilePath(projectDir, g.Env, g.ConfigPath)
-	cfg, appEnv, err := config.LoadFile(envPath, driver.Defaults(), overrides)
+	envPath, err := config.ResolvePath(projectDir, g.Env, g.ConfigPath)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	return cfg, appEnv, projectDir, nil
+	settings := o.settings()
+	settings["DEPLOY_APP"] = driver.Name() // the app type still comes from the command in this CLI version
+	f, err := config.Load(context.Background(), envPath, config.Options{Defaults: driver.Defaults(), Overrides: settings})
+	if err != nil {
+		return nil, nil, "", err
+	}
+	for _, w := range f.Warnings {
+		fmt.Fprintln(g.Stderr(), "warning:", w)
+	}
+	f.Config.AllowPublicPorts, f.Config.Force, f.Config.SetupSSL = o.AllowPublicPorts, o.Force, o.SetupSSL
+	return f.Config, f.AppEnv, projectDir, nil
 }
 
 // ExecuteContext runs the default root CLI command tree with context cancellation support.

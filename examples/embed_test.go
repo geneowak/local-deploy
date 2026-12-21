@@ -48,9 +48,9 @@ func TestEmbeddedExamplesMatchDriverValidationAndBuildArgs(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse .env.deploy.example failed: %v", err)
 			}
-			cfg, appEnv, err := config.BuildConfig(rawEnv, drv.Defaults(), config.CLIOverrides{})
+			cfg, appEnv, err := config.Parse(rawEnv, config.Options{Defaults: drv.Defaults(), LookupEnv: func(string) (string, bool) { return "", false }})
 			if err != nil {
-				t.Fatalf("BuildConfig on .env.deploy.example failed: %v", err)
+				t.Fatalf("config.Parse on .env.deploy.example failed: %v", err)
 			}
 			if _, err := drv.ValidateConfig(cfg, appEnv, ""); err != nil {
 				t.Fatalf("ValidateConfig on .env.deploy.example failed: %v", err)

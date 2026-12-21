@@ -37,8 +37,8 @@ func (d *Driver) Description() string {
 	return "Deploy a Laravel application (PHP-FPM + Nginx + Queue/Cron support)"
 }
 
-func (d *Driver) Defaults() config.DriverDefaults {
-	return config.DriverDefaults{
+func (d *Driver) Defaults() config.Defaults {
+	return config.Defaults{
 		ContainerPort:     8080,
 		ContainerUID:      1337,
 		ContainerGID:      1000,

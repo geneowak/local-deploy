@@ -1,3 +1,9 @@
+// Package config loads a project's deploy settings from its gitignored .env.deploy.<env> file.
+//
+// A file mixes two kinds of keys. DEPLOY_* keys configure local-deploy itself and are described
+// by one table (settings.go), which drives parsing, defaults, validation, unknown-key errors and the
+// README reference. Every other key is application env, merged into the server's shared/.env.
+// Parsing never consults the process environment, except for the few credential keys flagged Env.
 package config
 
 import (
@@ -6,36 +12,28 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 )
 
+// Defaults that callers outside this package rely on.
 const (
-	DefaultSSHPort           = 22
-	DefaultDeployPath        = "/opt/deployments"
-	DefaultPlatform          = "auto"
-	DefaultDockerfile        = "Dockerfile"
-	DefaultComposeFile       = "docker-compose.deploy.yml"
 	DefaultWebServer         = "nginx"
 	DefaultNginxTemplateDir  = ".deploy/nginx"
-	DefaultContainerPort     = 8080
-	DefaultHealthTimeoutSec  = 60
-	DefaultHealthIntervalSec = 2
-	DefaultHealthDelaySec    = 3
-	DefaultKeepReleases      = 3
-	DefaultTransferMode      = "stream"
 	DefaultClientMaxBodySize = "50m"
+	DefaultKeepReleases      = 3
 )
 
 var (
-	domainRegex     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
-	bodySizeRegex   = regexp.MustCompile(`^[1-9][0-9]*[kKmMgG]?$`)
-	buildArgNameReg = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	appNameRegex     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	domainRegex      = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
+	bodySizeRegex    = regexp.MustCompile(`^[1-9][0-9]*[kKmMgG]?$`)
+	varNameRegex     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	environmentRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`) // the <env> in .env.deploy.<env>
 )
 
-// DriverDefaults supplies framework-specific fallback settings when omitted from DEPLOY_* env vars.
-type DriverDefaults struct {
+// Defaults are an app driver's fallbacks for settings the env file leaves unset.
+type Defaults struct {
 	ContainerPort     int
 	ContainerUID      int
 	ContainerGID      int
@@ -45,394 +43,271 @@ type DriverDefaults struct {
 	DisableRollback   bool
 }
 
-// CLIOverrides holds optional command-line flag overrides applied atop .env.deploy values.
-type CLIOverrides struct {
-	Platform         string
-	TransferMode     string
-	SSLEmail         string
-	KeepReleases     *int
-	UFW              *bool
-	AllowPublicPorts bool
-	Force            bool
-	SetupSSL         bool
-}
+// Secret holds a credential. It prints as "[redacted]" so it cannot leak through fmt or logs;
+// convert it with string(s) where the real value is needed.
+type Secret string
 
-// Config contains all validated DEPLOY_* tool settings for a target environment.
+func (Secret) String() string   { return "[redacted]" }
+func (Secret) GoString() string { return `config.Secret("[redacted]")` }
+
+// Config is the validated DEPLOY_* configuration for one environment.
 type Config struct {
-	Host               string
-	User               string
-	Domain             string
-	SanitizedDomain    string
-	DomainAliases      []string
-	RedirectAliases    bool
-	WebServer          string
-	NginxTemplateDir   string
-	Port               int
-	SSHKeyPath         string
-	DeployPath         string
-	Platform           string
-	Dockerfile         string
-	ComposeFile        string
-	ContainerPort      int
-	ContainerUID       int
-	ContainerGID       int
-	BluePort           int
-	GreenPort          int
+	App    string // driver name, e.g. "laravel"
+	Host   string
+	Port   int // SSH port
+	User   string
+	Domain string
+	// SanitizedDomain names the site's directory and Compose project.
+	SanitizedDomain string
+	DomainAliases   []string
+	RedirectAliases bool
+
+	// Credentials (§ "Credential keys" in the README). All are optional.
+	SSHKey           Secret // private key content (PEM)
+	SSHKeyFile       string // path to a private key
+	SSHKeyPassphrase Secret
+	KnownHosts       []byte // pinned known_hosts lines; nil means ~/.ssh/known_hosts with a first-use prompt
+	SudoPassword     Secret
+
+	DeployPath  string
+	Platform    string
+	Dockerfile  string
+	ComposeFile string
+	BuildArgs   []string
+
+	WebServer         string
+	NginxTemplateDir  string
+	ClientMaxBodySize string
+	SSLEmail          string
+	UFW               bool
+
+	ContainerPort   int
+	ContainerUID    int
+	ContainerGID    int
+	BluePort        int // 0 means allocate automatically (together with GreenPort)
+	GreenPort       int
+	StopGracePeriod time.Duration
+
 	HealthPath         string
 	HealthTimeout      time.Duration
 	HealthInterval     time.Duration
 	HealthInitialDelay time.Duration
-	KeepReleases       int
-	DisableRollback    bool
-	DisableRollbackSet bool
-	TransferMode       string
-	UFW                bool
-	SSLEmail           string
-	ClientMaxBodySize  string
-	BuildArgs          []string
 	PostStartCmd       string
-	StopGracePeriod    time.Duration
 
+	KeepReleases    int
+	DisableRollback bool
+	TransferMode    string // "stream" or "file"
+
+	// Per-invocation command-line options. They are not settings; the next commit moves
+	// them into the deploy package's option structs.
 	AllowPublicPorts bool
 	Force            bool
 	SetupSSL         bool
 }
 
-// LoadFile parses an env file, splits DEPLOY_* settings from runtime application variables,
-// applies driver defaults and CLI overrides, and validates the resulting Config.
-func LoadFile(path string, defaults DriverDefaults, overrides CLIOverrides) (*Config, map[string]string, error) {
-	raw, err := ParseEnvFile(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	return BuildConfig(raw, defaults, overrides)
+// Options control how an env file is turned into a Config.
+type Options struct {
+	Defaults Defaults
+	// Overrides are DEPLOY_* values from command-line flags (for example --platform);
+	// they take precedence over the file.
+	Overrides map[string]string
+	// LookupEnv reads the process environment, which is consulted only for credential keys.
+	// Nil means os.LookupEnv.
+	LookupEnv func(key string) (string, bool)
 }
 
-// BuildConfig constructs and validates Config + appEnv from a parsed env map.
-func BuildConfig(raw map[string]string, defaults DriverDefaults, overrides CLIOverrides) (*Config, map[string]string, error) {
-	deployEnv, appEnv := SplitDeployAndAppEnv(raw)
-
-	containerPort := defaults.ContainerPort
-	if containerPort == 0 {
-		containerPort = DefaultContainerPort
+// Parse builds a validated Config from parsed env-file values and returns the remaining
+// application variables (all non-DEPLOY_* keys).
+func Parse(values map[string]string, opts Options) (*Config, map[string]string, error) {
+	deployEnv, appEnv := SplitDeployAndAppEnv(values)
+	if err := checkKeys(deployEnv); err != nil {
+		return nil, nil, err
 	}
-	healthPath := defaults.HealthPath
-	if healthPath == "" {
-		healthPath = "/"
-	}
-	maxBodySize := defaults.ClientMaxBodySize
-	if maxBodySize == "" {
-		maxBodySize = DefaultClientMaxBodySize
-	}
-	stopGrace := defaults.StopGracePeriod
-	if stopGrace == 0 {
-		stopGrace = 10 * time.Second
+	lookup := opts.LookupEnv
+	if lookup == nil {
+		lookup = os.LookupEnv
 	}
 
+	d := opts.Defaults
 	cfg := &Config{
-		RedirectAliases:    true,
-		WebServer:          DefaultWebServer,
-		NginxTemplateDir:   DefaultNginxTemplateDir,
-		Port:               DefaultSSHPort,
-		DeployPath:         DefaultDeployPath,
-		Platform:           DefaultPlatform,
-		Dockerfile:         DefaultDockerfile,
-		ComposeFile:        DefaultComposeFile,
-		ContainerPort:      containerPort,
-		ContainerUID:       defaults.ContainerUID,
-		ContainerGID:       defaults.ContainerGID,
-		HealthPath:         healthPath,
-		HealthTimeout:      DefaultHealthTimeoutSec * time.Second,
-		HealthInterval:     DefaultHealthIntervalSec * time.Second,
-		HealthInitialDelay: DefaultHealthDelaySec * time.Second,
-		KeepReleases:       DefaultKeepReleases,
-		DisableRollback:    defaults.DisableRollback,
-		TransferMode:       DefaultTransferMode,
-		UFW:                true,
-		ClientMaxBodySize:  maxBodySize,
-		StopGracePeriod:    stopGrace,
-		AllowPublicPorts:   overrides.AllowPublicPorts,
-		Force:              overrides.Force,
-		SetupSSL:           overrides.SetupSSL,
+		ContainerPort:     d.ContainerPort,
+		ContainerUID:      d.ContainerUID,
+		ContainerGID:      d.ContainerGID,
+		HealthPath:        d.HealthPath,
+		ClientMaxBodySize: d.ClientMaxBodySize,
+		StopGracePeriod:   d.StopGracePeriod,
+		DisableRollback:   d.DisableRollback,
+	}
+	if cfg.ContainerPort == 0 {
+		cfg.ContainerPort = 8080
+	}
+	if cfg.HealthPath == "" {
+		cfg.HealthPath = "/"
+	}
+	if cfg.ClientMaxBodySize == "" {
+		cfg.ClientMaxBodySize = DefaultClientMaxBodySize
+	}
+	if cfg.StopGracePeriod == 0 {
+		cfg.StopGracePeriod = 10 * time.Second
 	}
 
-	cfg.Host = strings.TrimSpace(deployEnv["DEPLOY_HOST"])
-	cfg.User = strings.TrimSpace(deployEnv["DEPLOY_USER"])
-	cfg.Domain = strings.ToLower(strings.TrimSpace(deployEnv["DEPLOY_DOMAIN"]))
+	var missing []string
+	set := map[string]bool{}
+	for _, s := range settings {
+		v, err := resolve(s, deployEnv, opts.Overrides, lookup)
+		if err != nil {
+			return nil, nil, err
+		}
+		if v == "" {
+			if s.Required {
+				missing = append(missing, s.Key)
+			}
+			v = s.Default
+		} else {
+			set[s.Key] = true
+		}
+		if v == "" {
+			continue
+		}
+		if err := s.set(cfg, v); err != nil {
+			return nil, nil, fmt.Errorf("invalid %s: %w", s.Key, err)
+		}
+	}
+	if len(missing) > 0 {
+		return nil, nil, fmt.Errorf("missing required settings: %s", strings.Join(missing, ", "))
+	}
+	for _, s := range settings {
+		if strings.HasSuffix(s.Key, "_FILE") && set[s.Key] && set[strings.TrimSuffix(s.Key, "_FILE")] {
+			return nil, nil, fmt.Errorf("set either %s or %s, not both", strings.TrimSuffix(s.Key, "_FILE"), s.Key)
+		}
+	}
+
 	cfg.SanitizedDomain = SanitizeDomain(cfg.Domain)
-
-	if v, ok := deployEnv["DEPLOY_DOMAIN_ALIASES"]; ok && strings.TrimSpace(v) != "" {
-		aliases, err := parseAliases(v, cfg.Domain)
-		if err != nil {
-			return nil, nil, err
-		}
-		cfg.DomainAliases = aliases
-	}
-	if v, ok := deployEnv["DEPLOY_REDIRECT_ALIASES"]; ok && strings.TrimSpace(v) != "" {
-		b, err := parseBool("DEPLOY_REDIRECT_ALIASES", v)
-		if err != nil {
-			return nil, nil, err
-		}
-		cfg.RedirectAliases = b
-	}
-	if v, ok := deployEnv["DEPLOY_WEBSERVER"]; ok && strings.TrimSpace(v) != "" {
-		cfg.WebServer = strings.ToLower(strings.TrimSpace(v))
-	}
-	if v, ok := deployEnv["DEPLOY_NGINX_TEMPLATE_DIR"]; ok && strings.TrimSpace(v) != "" {
-		cfg.NginxTemplateDir = strings.TrimSpace(v)
-	}
-	if v, ok := deployEnv["DEPLOY_PORT"]; ok && strings.TrimSpace(v) != "" {
-		p, err := parsePort("DEPLOY_PORT", v, 1)
-		if err != nil {
-			return nil, nil, err
-		}
-		cfg.Port = p
-	}
-	if v, ok := deployEnv["DEPLOY_SSH_KEY_PATH"]; ok && strings.TrimSpace(v) != "" {
-		expanded, err := ExpandHomePath(strings.TrimSpace(v))
-		if err != nil {
-			return nil, nil, fmt.Errorf("invalid DEPLOY_SSH_KEY_PATH: %w", err)
-		}
-		cfg.SSHKeyPath = expanded
-	}
-	if v, ok := deployEnv["DEPLOY_PATH"]; ok && strings.TrimSpace(v) != "" {
-		cfg.DeployPath = strings.TrimRight(strings.TrimSpace(v), "/")
-	}
-	if v, ok := deployEnv["DEPLOY_PLATFORM"]; ok && strings.TrimSpace(v) != "" {
-		cfg.Platform = strings.TrimSpace(v)
-	}
-	if v, ok := deployEnv["DEPLOY_DOCKERFILE"]; ok && strings.TrimSpace(v) != "" {
-		cfg.Dockerfile = strings.TrimSpace(v)
-	}
-	if v, ok := deployEnv["DEPLOY_COMPOSE_FILE"]; ok && strings.TrimSpace(v) != "" {
-		cfg.ComposeFile = strings.TrimSpace(v)
-	}
-	if v, ok := deployEnv["DEPLOY_CONTAINER_PORT"]; ok && strings.TrimSpace(v) != "" {
-		p, err := parsePort("DEPLOY_CONTAINER_PORT", v, 1)
-		if err != nil {
-			return nil, nil, err
-		}
-		cfg.ContainerPort = p
-	}
-	if v, ok := deployEnv["DEPLOY_CONTAINER_UID"]; ok && strings.TrimSpace(v) != "" {
-		uid, err := parseNonNegativeInt("DEPLOY_CONTAINER_UID", v)
-		if err != nil {
-			return nil, nil, err
-		}
-		cfg.ContainerUID = uid
-	}
-	if v, ok := deployEnv["DEPLOY_CONTAINER_GID"]; ok && strings.TrimSpace(v) != "" {
-		gid, err := parseNonNegativeInt("DEPLOY_CONTAINER_GID", v)
-		if err != nil {
-			return nil, nil, err
-		}
-		cfg.ContainerGID = gid
-	}
-	if v, ok := deployEnv["DEPLOY_BLUE_PORT"]; ok && strings.TrimSpace(v) != "" {
-		p, err := parsePort("DEPLOY_BLUE_PORT", v, 1024)
-		if err != nil {
-			return nil, nil, err
-		}
-		cfg.BluePort = p
-	}
-	if v, ok := deployEnv["DEPLOY_GREEN_PORT"]; ok && strings.TrimSpace(v) != "" {
-		p, err := parsePort("DEPLOY_GREEN_PORT", v, 1024)
-		if err != nil {
-			return nil, nil, err
-		}
-		cfg.GreenPort = p
-	}
-	if v, ok := deployEnv["DEPLOY_HEALTH_PATH"]; ok && strings.TrimSpace(v) != "" {
-		hp := strings.TrimSpace(v)
-		if !strings.HasPrefix(hp, "/") {
-			hp = "/" + hp
-		}
-		cfg.HealthPath = hp
-	}
-	if v, ok := deployEnv["DEPLOY_HEALTH_TIMEOUT"]; ok && strings.TrimSpace(v) != "" {
-		secs, err := parsePositiveInt("DEPLOY_HEALTH_TIMEOUT", v)
-		if err != nil {
-			return nil, nil, err
-		}
-		cfg.HealthTimeout = time.Duration(secs) * time.Second
-	}
-	if v, ok := deployEnv["DEPLOY_HEALTH_INTERVAL"]; ok && strings.TrimSpace(v) != "" {
-		secs, err := parsePositiveInt("DEPLOY_HEALTH_INTERVAL", v)
-		if err != nil {
-			return nil, nil, err
-		}
-		cfg.HealthInterval = time.Duration(secs) * time.Second
-	}
-	if v, ok := deployEnv["DEPLOY_HEALTH_INITIAL_DELAY"]; ok && strings.TrimSpace(v) != "" {
-		secs, err := parseNonNegativeInt("DEPLOY_HEALTH_INITIAL_DELAY", v)
-		if err != nil {
-			return nil, nil, err
-		}
-		cfg.HealthInitialDelay = time.Duration(secs) * time.Second
-	}
-	if v, ok := deployEnv["DEPLOY_KEEP_RELEASES"]; ok && strings.TrimSpace(v) != "" {
-		kr, err := parsePositiveInt("DEPLOY_KEEP_RELEASES", v)
-		if err != nil {
-			return nil, nil, err
-		}
-		cfg.KeepReleases = kr
-	}
-	if v, ok := deployEnv["DEPLOY_DISABLE_ROLLBACK"]; ok && strings.TrimSpace(v) != "" {
-		b, err := parseBool("DEPLOY_DISABLE_ROLLBACK", v)
-		if err != nil {
-			return nil, nil, err
-		}
-		cfg.DisableRollback = b
-		cfg.DisableRollbackSet = true
-	}
-	if v, ok := deployEnv["DEPLOY_TRANSFER_MODE"]; ok && strings.TrimSpace(v) != "" {
-		cfg.TransferMode = strings.ToLower(strings.TrimSpace(v))
-	}
-	if v, ok := deployEnv["DEPLOY_UFW"]; ok && strings.TrimSpace(v) != "" {
-		b, err := parseBool("DEPLOY_UFW", v)
-		if err != nil {
-			return nil, nil, err
-		}
-		cfg.UFW = b
-	}
-	if v, ok := deployEnv["DEPLOY_SSL_EMAIL"]; ok && strings.TrimSpace(v) != "" {
-		cfg.SSLEmail = strings.TrimSpace(v)
-	}
-	if v, ok := deployEnv["DEPLOY_CLIENT_MAX_BODY_SIZE"]; ok && strings.TrimSpace(v) != "" {
-		cfg.ClientMaxBodySize = strings.TrimSpace(v)
-	}
-	if v, ok := deployEnv["DEPLOY_BUILD_ARGS"]; ok && strings.TrimSpace(v) != "" {
-		args, err := parseBuildArgNames(v)
-		if err != nil {
-			return nil, nil, err
-		}
-		cfg.BuildArgs = args
-	}
-	if v, ok := deployEnv["DEPLOY_POST_START_CMD"]; ok {
-		cfg.PostStartCmd = strings.TrimSpace(v)
-	}
-
-	// Apply explicit CLI flag overrides.
-	if strings.TrimSpace(overrides.Platform) != "" {
-		cfg.Platform = strings.TrimSpace(overrides.Platform)
-	}
-	if strings.TrimSpace(overrides.TransferMode) != "" {
-		cfg.TransferMode = strings.ToLower(strings.TrimSpace(overrides.TransferMode))
-	}
-	if strings.TrimSpace(overrides.SSLEmail) != "" {
-		cfg.SSLEmail = strings.TrimSpace(overrides.SSLEmail)
-	}
-	if overrides.KeepReleases != nil {
-		cfg.KeepReleases = *overrides.KeepReleases
-	}
-	if overrides.UFW != nil {
-		cfg.UFW = *overrides.UFW
-	}
-
-	if cfg.SSLEmail == "" && cfg.Domain != "" {
+	if cfg.SSLEmail == "" {
 		cfg.SSLEmail = "admin@" + cfg.Domain
 	}
-
-	if err := cfg.Validate(); err != nil {
+	if err := cfg.validate(); err != nil {
 		return nil, nil, err
 	}
 	return cfg, appEnv, nil
 }
 
-// Validate checks required fields, port invariants, single-arch platform rules, and proxy settings.
-func (c *Config) Validate() error {
-	var missing []string
-	if c.Host == "" {
-		missing = append(missing, "DEPLOY_HOST")
+// resolve returns a setting's effective raw value: a command-line override, else the file,
+// else (for Env keys only) the process environment. A credential set both in the file and in
+// the process environment is an error, so it is always clear which one is used.
+func resolve(s setting, file, overrides map[string]string, lookup func(string) (string, bool)) (string, error) {
+	clean := func(v string) string {
+		if s.Secret {
+			return v // keep secrets byte-for-byte; only blank values count as unset
+		}
+		return strings.TrimSpace(v)
 	}
-	if c.User == "" {
-		missing = append(missing, "DEPLOY_USER")
+	if v := clean(overrides[s.Key]); v != "" {
+		return v, nil
 	}
-	if c.Domain == "" {
-		missing = append(missing, "DEPLOY_DOMAIN")
+	fromFile := clean(file[s.Key])
+	if !s.Env {
+		return fromFile, nil
 	}
-	if len(missing) > 0 {
-		return fmt.Errorf("missing required deploy configuration: %s", strings.Join(missing, ", "))
+	fromEnv, _ := lookup(s.Key)
+	fromEnv = clean(fromEnv)
+	if strings.TrimSpace(fromFile) != "" && strings.TrimSpace(fromEnv) != "" {
+		return "", fmt.Errorf("%s is set both in the env file and in the process environment; remove one", s.Key)
 	}
+	if strings.TrimSpace(fromFile) != "" {
+		return fromFile, nil
+	}
+	if strings.TrimSpace(fromEnv) == "" {
+		return "", nil
+	}
+	return fromEnv, nil
+}
 
+// checkKeys rejects DEPLOY_* keys that are not settings, suggesting the closest valid key.
+func checkKeys(deployEnv map[string]string) error {
+	var errs []error
+	for _, key := range sortedKeys(deployEnv) {
+		if _, ok := lookupSetting(key); ok {
+			continue
+		}
+		if newKey, ok := renamed[key]; ok {
+			errs = append(errs, fmt.Errorf("%s was renamed to %s", key, newKey))
+		} else if guess := closestKey(key); guess != "" {
+			errs = append(errs, fmt.Errorf("unknown setting %s (did you mean %s?)", key, guess))
+		} else {
+			errs = append(errs, fmt.Errorf("unknown setting %s (keys starting with DEPLOY_ are reserved for local-deploy)", key))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (c *Config) validate() error {
+	if !appNameRegex.MatchString(c.App) {
+		return fmt.Errorf("invalid DEPLOY_APP %q: use a driver name such as laravel, spa, go or generic", c.App)
+	}
 	if !domainRegex.MatchString(c.Domain) {
-		return fmt.Errorf("invalid DEPLOY_DOMAIN %q: must be a valid domain name without protocol or path", c.Domain)
+		return fmt.Errorf("invalid DEPLOY_DOMAIN %q: use a bare domain name without scheme or path", c.Domain)
 	}
-	if c.WebServer != DefaultWebServer {
-		return fmt.Errorf("unsupported DEPLOY_WEBSERVER %q: only %q is supported in v1", c.WebServer, DefaultWebServer)
-	}
-	if !strings.HasPrefix(c.DeployPath, "/") || c.DeployPath == "/" {
-		return fmt.Errorf("invalid DEPLOY_PATH %q: must be a non-root absolute Unix path", c.DeployPath)
-	}
-	if err := ValidatePlatform(c.Platform); err != nil {
-		return err
+	for _, alias := range c.DomainAliases {
+		if alias == c.Domain {
+			return fmt.Errorf("DEPLOY_DOMAIN_ALIASES repeats DEPLOY_DOMAIN %q", c.Domain)
+		}
 	}
 	if (c.BluePort == 0) != (c.GreenPort == 0) {
-		return errors.New("DEPLOY_BLUE_PORT and DEPLOY_GREEN_PORT must either both be set or both be omitted for auto-allocation")
+		return errors.New("set both DEPLOY_BLUE_PORT and DEPLOY_GREEN_PORT, or neither for automatic allocation")
 	}
 	if c.BluePort != 0 && c.BluePort == c.GreenPort {
-		return fmt.Errorf("DEPLOY_BLUE_PORT and DEPLOY_GREEN_PORT must be distinct (both set to %d)", c.BluePort)
+		return fmt.Errorf("DEPLOY_BLUE_PORT and DEPLOY_GREEN_PORT must differ (both are %d)", c.BluePort)
 	}
-	if c.TransferMode != "stream" && c.TransferMode != "file" {
-		return fmt.Errorf("invalid DEPLOY_TRANSFER_MODE %q: must be \"stream\" or \"file\"", c.TransferMode)
-	}
-	if c.KeepReleases < 1 {
-		return fmt.Errorf("invalid DEPLOY_KEEP_RELEASES %d: must be >= 1", c.KeepReleases)
+	if c.ContainerPort < 1 || c.ContainerPort > 65535 {
+		return fmt.Errorf("invalid container port %d", c.ContainerPort)
 	}
 	if !bodySizeRegex.MatchString(c.ClientMaxBodySize) {
-		return fmt.Errorf("invalid DEPLOY_CLIENT_MAX_BODY_SIZE %q: expected Nginx size such as 50m, 10M, or 512k", c.ClientMaxBodySize)
+		return fmt.Errorf("invalid DEPLOY_CLIENT_MAX_BODY_SIZE %q: use an nginx size such as 50m, 10M or 512k", c.ClientMaxBodySize)
 	}
 	return nil
 }
 
-// AppDeployDir returns the remote directory for this domain (e.g., /opt/deployments/find-mass-com).
+// AppDeployDir returns the site's directory on the host, e.g. /opt/deployments/example-com.
 func (c *Config) AppDeployDir() string {
 	return c.DeployPath + "/" + c.SanitizedDomain
 }
 
-// AllDomains returns the primary DEPLOY_DOMAIN followed by any DEPLOY_DOMAIN_ALIASES.
+// AllDomains returns DEPLOY_DOMAIN followed by DEPLOY_DOMAIN_ALIASES.
 func (c *Config) AllDomains() []string {
-	out := make([]string, 0, 1+len(c.DomainAliases))
-	out = append(out, c.Domain)
-	out = append(out, c.DomainAliases...)
-	return out
+	return append([]string{c.Domain}, c.DomainAliases...)
 }
 
-// SanitizeDomain converts a domain into a safe filesystem and Docker Compose project identifier.
+// SanitizeDomain converts a domain into a directory and Compose project name.
 func SanitizeDomain(domain string) string {
-	d := strings.ToLower(strings.TrimSpace(domain))
-	return strings.ReplaceAll(d, ".", "-")
+	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(domain)), ".", "-")
 }
 
-// ValidatePlatform ensures DEPLOY_PLATFORM specifies either "auto" or a single valid linux/<arch> target.
-// Multi-architecture comma-separated lists (e.g., "linux/amd64,linux/arm64") are explicitly rejected.
+// ValidatePlatform accepts "auto" or a single linux/<arch>[/<variant>] platform. Multi-platform
+// lists are rejected: the image is built for, and shipped to, exactly one host.
 func ValidatePlatform(platform string) error {
 	p := strings.TrimSpace(platform)
-	if p == "" {
-		return errors.New("DEPLOY_PLATFORM cannot be empty")
-	}
-	if strings.Contains(p, ",") {
-		return fmt.Errorf(
-			"invalid DEPLOY_PLATFORM %q: multi-architecture builds are not supported because local-deploy streams a single-architecture image directly to a single target server; use \"auto\", \"linux/amd64\", or \"linux/arm64\"",
-			p,
-		)
-	}
-	if p == "auto" {
+	switch {
+	case p == "":
+		return errors.New("platform is empty")
+	case strings.Contains(p, ","):
+		return fmt.Errorf("multi-platform %q is not supported: the image is built for one host; use auto, linux/amd64 or linux/arm64", p)
+	case p == "auto":
 		return nil
 	}
 	parts := strings.Split(p, "/")
 	if len(parts) < 2 || len(parts) > 3 || parts[0] != "linux" {
-		return fmt.Errorf("invalid DEPLOY_PLATFORM %q: expected \"auto\" or a Linux target such as \"linux/amd64\" or \"linux/arm64\"", p)
+		return fmt.Errorf("platform %q: use auto or a Linux platform such as linux/amd64 or linux/arm64", p)
 	}
 	for _, part := range parts {
-		if strings.TrimSpace(part) == "" {
-			return fmt.Errorf("invalid DEPLOY_PLATFORM %q: empty platform segment", p)
+		if part == "" {
+			return fmt.Errorf("platform %q has an empty segment", p)
 		}
 	}
 	return nil
 }
 
-// NormalizeUnameArch maps remote `uname -m` output to a canonical Docker Linux platform string.
+// NormalizeUnameArch maps `uname -m` output to a Docker platform such as "linux/amd64".
 func NormalizeUnameArch(uname string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(uname)) {
 	case "x86_64", "amd64":
@@ -442,120 +317,18 @@ func NormalizeUnameArch(uname string) (string, error) {
 	case "armv7l", "armhf":
 		return "linux/arm/v7", nil
 	default:
-		return "", fmt.Errorf("unsupported remote server CPU architecture %q from uname -m", strings.TrimSpace(uname))
+		return "", fmt.Errorf("unsupported remote architecture %q", strings.TrimSpace(uname))
 	}
 }
 
-// ResolveTargetPlatform resolves "auto" against remote `uname -m`, or verifies that an explicit
-// DEPLOY_PLATFORM matches the remote server's CPU architecture before building locally.
-func ResolveTargetPlatform(configuredPlatform, remoteUname string) (string, error) {
-	if err := ValidatePlatform(configuredPlatform); err != nil {
-		return "", err
+// ExpandHome expands a leading "~/" to the current user's home directory.
+func ExpandHome(path string) (string, error) {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
+		return path, nil
 	}
-	remotePlatform, err := NormalizeUnameArch(remoteUname)
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	p := strings.TrimSpace(configuredPlatform)
-	if p == "auto" {
-		return remotePlatform, nil
-	}
-	if p != remotePlatform {
-		return "", fmt.Errorf(
-			"architecture mismatch: DEPLOY_PLATFORM is %q, but remote server (%s) requires %q; set DEPLOY_PLATFORM=auto or %q",
-			p, strings.TrimSpace(remoteUname), remotePlatform, remotePlatform,
-		)
-	}
-	return p, nil
-}
-
-// ExpandHomePath expands a leading "~/" against the current user's home directory.
-func ExpandHomePath(path string) (string, error) {
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		if path == "~" {
-			return home, nil
-		}
-		return filepath.Join(home, path[2:]), nil
-	}
-	return path, nil
-}
-
-func parseAliases(raw, primaryDomain string) ([]string, error) {
-	seen := map[string]bool{}
-	var out []string
-	for _, part := range strings.Split(raw, ",") {
-		alias := strings.ToLower(strings.TrimSpace(part))
-		if alias == "" {
-			continue
-		}
-		if !domainRegex.MatchString(alias) {
-			return nil, fmt.Errorf("invalid domain in DEPLOY_DOMAIN_ALIASES: %q", alias)
-		}
-		if alias == primaryDomain {
-			return nil, fmt.Errorf("DEPLOY_DOMAIN_ALIASES cannot repeat primary DEPLOY_DOMAIN %q", primaryDomain)
-		}
-		if !seen[alias] {
-			seen[alias] = true
-			out = append(out, alias)
-		}
-	}
-	return out, nil
-}
-
-func parseBuildArgNames(raw string) ([]string, error) {
-	seen := map[string]bool{}
-	var out []string
-	for _, part := range strings.Split(raw, ",") {
-		name := strings.TrimSpace(part)
-		if name == "" {
-			continue
-		}
-		if !buildArgNameReg.MatchString(name) {
-			return nil, fmt.Errorf("invalid variable name %q in DEPLOY_BUILD_ARGS", name)
-		}
-		if !seen[name] {
-			seen[name] = true
-			out = append(out, name)
-		}
-	}
-	return out, nil
-}
-
-func parseBool(name, raw string) (bool, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "true", "1", "yes":
-		return true, nil
-	case "false", "0", "no":
-		return false, nil
-	default:
-		return false, fmt.Errorf("invalid boolean for %s: %q (expected true or false)", name, raw)
-	}
-}
-
-func parsePort(name, raw string, minPort int) (int, error) {
-	n, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil || n < minPort || n > 65535 {
-		return 0, fmt.Errorf("invalid port for %s: %q (must be an integer between %d and 65535)", name, raw, minPort)
-	}
-	return n, nil
-}
-
-func parsePositiveInt(name, raw string) (int, error) {
-	n, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil || n < 1 {
-		return 0, fmt.Errorf("invalid value for %s: %q (must be an integer >= 1)", name, raw)
-	}
-	return n, nil
-}
-
-func parseNonNegativeInt(name, raw string) (int, error) {
-	n, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil || n < 0 {
-		return 0, fmt.Errorf("invalid value for %s: %q (must be an integer >= 0)", name, raw)
-	}
-	return n, nil
+	return filepath.Join(home, strings.TrimPrefix(path[1:], "/")), nil
 }

@@ -81,7 +81,7 @@ Developer Machine / CI                             Ubuntu / Debian VPS (over SSH
 
 ### Client Machine (Laptop or CI Runner)
 - **Docker** (Docker Desktop, OrbStack, Colima, or Linux Docker Engine with BuildKit / `buildx`)
-- **SSH Key Access** to the target server (`ssh-agent`, `~/.ssh/id_ed25519`, `~/.ssh/id_rsa`, or `DEPLOY_SSH_KEY_PATH`)
+- **SSH Key Access** to the target server (`ssh-agent`, `~/.ssh/id_ed25519`, `~/.ssh/id_rsa`, or `DEPLOY_SSH_KEY_FILE` / `DEPLOY_SSH_KEY`)
 - **Go 1.27+** (only if building `local-deploy` from source)
 
 ### Target Server (VPS)
@@ -182,55 +182,75 @@ Available on every `<app-type>` command:
 
 ## Configuration & `.env` Pipeline
 
-### Environment File Naming
-Keep one file per target environment in your project root (all `.env.deploy*` files except `.env.deploy.example` are git-ignored automatically by `setup`):
+### Environment Files
+Keep one **gitignored** file per environment in the project root. `setup` adds the `.gitignore` rules
+(`.env.deploy*` and `!.env.deploy.example`):
 
 ```text
-.env.deploy.staging     ──► local-deploy laravel deploy --env staging
-.env.deploy.production  ──► local-deploy laravel deploy --env production
-.env.deploy             ──► default when --env is omitted
+.env.deploy.staging     ──► local-deploy deploy -e staging
+.env.deploy.production  ──► local-deploy deploy -e production
+.env.deploy.example     ──► committed template with placeholders only; never loaded
 ```
 
-> **Tip for multi-environment teams**: Omit bare `.env.deploy` so developers must always pass `--env staging` or `--env production` explicitly.
+`-e` may be omitted when exactly one `.env.deploy.<env>` exists. `--config <path>` loads any other file
+(CI uses this with a temporary file).
+
+> **Never commit env files.** They reveal your server's address, SSH user, paths and domains, and may hold
+> credentials. `local-deploy` refuses to use an env file that git tracks, or that sits in a work tree without
+> being ignored, and prints the exact fix. A file holding credentials that other users can read triggers a
+> `chmod 600` warning.
 
 ### Strict Separation: `DEPLOY_*` vs. Application Secrets
-- Every variable starting with `DEPLOY_` configures `local-deploy` itself and is **stripped** before generating the server's runtime `shared/.env` file.
+- Every variable starting with `DEPLOY_` configures `local-deploy` itself and is **never** written to the server's
+  runtime `shared/.env`. Unknown `DEPLOY_*` keys are errors, with a "did you mean" suggestion for typos.
 - Every variable **without** the `DEPLOY_` prefix is treated as an application variable.
 
 ### `DEPLOY_*` Settings Reference
 
-| Variable | Required | Default | Description |
-| :--- | :---: | :--- | :--- |
-| `DEPLOY_HOST` | **Yes** | — | Target VPS IP address or hostname |
-| `DEPLOY_USER` | **Yes** | — | SSH login user (must have `sudo` privileges) |
-| `DEPLOY_DOMAIN` | **Yes** | — | Canonical public domain (e.g., `find-mass.com` or `staging.find-mass.com`) |
-| `DEPLOY_DOMAIN_ALIASES` | No | `""` | Comma-separated alias domains (e.g., `www.find-mass.com`) included in Certbot SAN certs & Nginx |
-| `DEPLOY_REDIRECT_ALIASES` | No | `true` | `true` `301`-redirects aliases to `DEPLOY_DOMAIN`; `false` serves the app on aliases directly |
-| `DEPLOY_PORT` | No | `22` | Remote SSH port |
-| `DEPLOY_SSH_KEY_PATH` | No | Auto (`ssh-agent`, `~/.ssh/id_ed25519`, `~/.ssh/id_rsa`) | Path to private SSH key (`~` expanded; encrypted keys prompt for passphrase) |
-| `DEPLOY_PATH` | No | `/opt/deployments` | Base server directory (`${DEPLOY_PATH}/<sanitized-domain>`) |
-| `DEPLOY_PLATFORM` | No | `auto` | Target single `docker build --platform`. `auto` detects remote `uname -m` (`linux/amd64` or `linux/arm64`). Comma-separated multi-arch strings are rejected |
-| `DEPLOY_DOCKERFILE` | No | `Dockerfile` | Path to Dockerfile relative to project root |
-| `DEPLOY_COMPOSE_FILE` | No | `docker-compose.deploy.yml` | Path to Compose file relative to project root |
-| `DEPLOY_WEBSERVER` | No | `nginx` | Host reverse proxy (`nginx` in v1) |
-| `DEPLOY_NGINX_TEMPLATE_DIR` | No | `.deploy/nginx` | Optional repo directory overriding `upstream.conf.tmpl`, `site_http.conf.tmpl`, or `site_ssl.conf.tmpl` |
-| `DEPLOY_CONTAINER_PORT` | No | `8080` | Unprivileged internal HTTP port exposed by the `app` container |
-| `DEPLOY_CONTAINER_UID` | No | Driver (`1337` / `101` / `65532`) | Non-root container UID for host bind-mount ownership |
-| `DEPLOY_CONTAINER_GID` | No | Driver (`1000` / `101` / `65532`) | Non-root container GID for host bind-mount ownership |
-| `DEPLOY_BLUE_PORT` | No | Auto (`8080`, `8082`, ...) | Explicit `127.0.0.1` host port for the `blue` slot |
-| `DEPLOY_GREEN_PORT` | No | Auto (`8081`, `8083`, ...) | Explicit `127.0.0.1` host port for the `green` slot |
-| `DEPLOY_HEALTH_PATH` | No | Driver (`/up`, `/`, `/health`) | HTTP endpoint polled over SSH tunnel before switching traffic |
-| `DEPLOY_HEALTH_TIMEOUT` | No | `60` | Max seconds to wait for HTTP `200 OK` during health checks |
-| `DEPLOY_HEALTH_INTERVAL` | No | `2` | Seconds between health check polls |
-| `DEPLOY_HEALTH_INITIAL_DELAY` | No | `3` | Grace period (seconds) before first health poll |
-| `DEPLOY_KEEP_RELEASES` | No | `3` | Number of recent `<domain>-app:<tag>` images retained on the server |
-| `DEPLOY_DISABLE_ROLLBACK` | No | Driver (`true` Laravel/Go, `false` SPA) | Controls whether `rollback` is disabled (always `true` on `laravel`) |
-| `DEPLOY_TRANSFER_MODE` | No | `stream` | `stream` (zero-disk SSH pipe) or `file` (resumable `.tar.gz` upload for high-packet-loss links) |
-| `DEPLOY_UFW` | No | `true` | Configure UFW (`22`/`80`/`443`) during `init`; set `false` when using AWS/Cloud Security Groups |
-| `DEPLOY_SSL_EMAIL` | No | `admin@${DEPLOY_DOMAIN}` | Let's Encrypt registration and certificate expiry notification email |
-| `DEPLOY_CLIENT_MAX_BODY_SIZE` | No | Driver (`50m` / `5m` / `20m`) | Host Nginx `client_max_body_size` |
-| `DEPLOY_BUILD_ARGS` | No | `""` | Extra comma-separated env variable names to pass as `--build-arg` |
-| `DEPLOY_POST_START_CMD` | No | `""` | Optional command executed via `docker compose exec -T` after health check passes, before Nginx cutover |
+<!-- settings-table:start (generated by `go test ./internal/config -run TestReadmeSettingsTable -update`) -->
+| Key | Default | Description |
+| :--- | :--- | :--- |
+| `DEPLOY_APP` | **required** | App driver: `laravel`, `spa`, `go` or `generic` (see `local-deploy drivers`) |
+| `DEPLOY_HOST` | **required** | Server IP address or hostname |
+| `DEPLOY_USER` | **required** | SSH login user; also the sudo user ¹ |
+| `DEPLOY_PORT` | `22` | SSH port |
+| `DEPLOY_DOMAIN` | **required** | Primary public domain, e.g. `example.com` |
+| `DEPLOY_DOMAIN_ALIASES` | — | Comma-separated extra domains (e.g. `www.example.com`), included in the certificate |
+| `DEPLOY_REDIRECT_ALIASES` | `true` | `true` redirects aliases to `DEPLOY_DOMAIN` (301); `false` serves the app on them |
+| `DEPLOY_SSH_KEY` | ssh-agent, then `~/.ssh/id_ed25519`, `~/.ssh/id_rsa` | Private key content: PEM, or base64-encoded PEM (so CI systems can mask it) ¹ ² |
+| `DEPLOY_SSH_KEY_FILE` | — | Path to a private key (`~` is expanded) ¹ |
+| `DEPLOY_SSH_KEY_PASSPHRASE` | prompt when interactive | Passphrase of an encrypted key ¹ ² |
+| `DEPLOY_SSH_KNOWN_HOSTS` | `~/.ssh/known_hosts`, asking on first use | Pinned `known_hosts` line(s) for the server; other host keys are rejected ¹ |
+| `DEPLOY_SSH_KNOWN_HOSTS_FILE` | — | File with pinned `known_hosts` line(s) ¹ |
+| `DEPLOY_SUDO_PASSWORD` | passwordless sudo, else prompt when interactive | Sudo password of `DEPLOY_USER`; sent over stdin only ¹ ² |
+| `DEPLOY_SUDO_PASSWORD_FILE` | — | File containing the sudo password ¹ |
+| `DEPLOY_PLATFORM` | `auto` | Image platform; `auto` matches the server's `uname -m`. Multi-platform lists are rejected |
+| `DEPLOY_DOCKERFILE` | `Dockerfile` | Dockerfile path, relative to the project |
+| `DEPLOY_COMPOSE_FILE` | `docker-compose.deploy.yml` | Compose file path, relative to the project |
+| `DEPLOY_BUILD_ARGS` | — | Comma-separated env keys passed as `--build-arg`, on top of the driver's prefixes |
+| `DEPLOY_TRANSFER_MODE` | `stream` | `stream` pipes the image over SSH; `file` uploads a resumable archive (for flaky links) |
+| `DEPLOY_PATH` | `/opt/deployments` | Base directory on the server; each site lives in `<path>/<domain>` |
+| `DEPLOY_WEBSERVER` | `nginx` | Reverse proxy on the server (only `nginx` today) |
+| `DEPLOY_NGINX_TEMPLATE_DIR` | `.deploy/nginx` | Project directory whose `*.conf.tmpl` files override the driver's nginx templates |
+| `DEPLOY_CLIENT_MAX_BODY_SIZE` | driver | nginx `client_max_body_size`, e.g. `50m` |
+| `DEPLOY_SSL_EMAIL` | `admin@<DEPLOY_DOMAIN>` | Let's Encrypt account and expiry-notice email |
+| `DEPLOY_UFW` | `true` | Let `init` open ports 22/80/443 with UFW; `false` when a cloud firewall is used |
+| `DEPLOY_CONTAINER_PORT` | driver | Port the `app` container listens on |
+| `DEPLOY_CONTAINER_UID` | driver | Container user ID, used to own the site's `data/` paths |
+| `DEPLOY_CONTAINER_GID` | driver | Container group ID, used to own the site's `data/` paths |
+| `DEPLOY_BLUE_PORT` | allocated by `init` | Host port (on 127.0.0.1) of the blue slot; set together with `DEPLOY_GREEN_PORT` |
+| `DEPLOY_GREEN_PORT` | allocated by `init` | Host port (on 127.0.0.1) of the green slot |
+| `DEPLOY_HEALTH_PATH` | driver | HTTP path that must return 200 before traffic switches |
+| `DEPLOY_HEALTH_TIMEOUT` | `60` | Seconds to wait for a healthy response |
+| `DEPLOY_HEALTH_INTERVAL` | `2` | Seconds between health checks |
+| `DEPLOY_HEALTH_INITIAL_DELAY` | `3` | Seconds to wait before the first health check |
+| `DEPLOY_POST_START_CMD` | — | Command run in the new `app` container after it is healthy, before traffic switches |
+| `DEPLOY_KEEP_RELEASES` | `3` | Number of app images kept on the server |
+| `DEPLOY_DISABLE_ROLLBACK` | driver | `true` blocks `rollback`; `false` allows it where the driver permits |
+
+¹ Credential: may be set in the env file **or** in the process environment (for example a CI secret), not both.  
+² Secret: never printed. Keep the env file private with `chmod 600`.
+<!-- settings-table:end -->
 
 ### Why `DEPLOY_PLATFORM` Uses Single-Arch + `auto` Detection
 `local-deploy` builds locally and streams a single image directly to a single known VPS (`DEPLOY_HOST`). Passing multi-architecture lists like `linux/amd64,linux/arm64` fails on standard local Docker daemons (`docker exporter does not currently support exporting manifest lists`) and doubles both QEMU build time and SSH upload size for no benefit. Instead, `DEPLOY_PLATFORM=auto` queries `uname -m` on your server over SSH before building and verifies there is never an architecture mismatch.

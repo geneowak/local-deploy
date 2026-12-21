@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -26,22 +25,6 @@ type MergeResult struct {
 	Retained  []string
 	Unchanged []string
 	Notes     []string
-}
-
-// ResolveEnvFilePath determines which .env.deploy file to load.
-// Explicit --config takes precedence over --env, which defaults to ".env.deploy".
-func ResolveEnvFilePath(projectDir, envName, explicitConfig string) string {
-	if strings.TrimSpace(explicitConfig) != "" {
-		if filepath.IsAbs(explicitConfig) {
-			return explicitConfig
-		}
-		return filepath.Join(projectDir, explicitConfig)
-	}
-	envName = strings.TrimSpace(envName)
-	if envName != "" {
-		return filepath.Join(projectDir, ".env.deploy."+envName)
-	}
-	return filepath.Join(projectDir, ".env.deploy")
 }
 
 // ParseEnvFile reads and parses a dotenv file in strict isolation from os.Getenv().

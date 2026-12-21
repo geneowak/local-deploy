@@ -108,7 +108,7 @@ func newCheckCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers
 		Short: "Run read-only pre-flight audit of local files, build args, Compose ports, and remote host",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			cfg, appEnv, projectDir, err := global.LoadDeployConfig(drv, config.CLIOverrides{
+			cfg, appEnv, projectDir, err := global.LoadDeployConfig(drv, overrides{
 				Platform:         platform,
 				AllowPublicPorts: allowPublicPorts,
 			})
@@ -145,7 +145,7 @@ func newInitCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers)
 				ufwOverride = &val
 			}
 
-			cfg, appEnv, projectDir, err := global.LoadDeployConfig(drv, config.CLIOverrides{
+			cfg, appEnv, projectDir, err := global.LoadDeployConfig(drv, overrides{
 				Force: force,
 				UFW:   ufwOverride,
 			})
@@ -180,7 +180,7 @@ func newDeployCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandler
 			if c.Flags().Changed("keep-releases") {
 				keepPtr = &keepReleases
 			}
-			cfg, appEnv, projectDir, err := global.LoadDeployConfig(drv, config.CLIOverrides{
+			cfg, appEnv, projectDir, err := global.LoadDeployConfig(drv, overrides{
 				Force:            force,
 				Platform:         platform,
 				TransferMode:     transfer,
@@ -212,7 +212,7 @@ func newStatusCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandler
 		Short: "Inspect active blue/green slots, container health, Compose services, and SSL expiry",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			cfg, _, _, err := global.LoadDeployConfig(drv, config.CLIOverrides{})
+			cfg, _, _, err := global.LoadDeployConfig(drv, overrides{})
 			if err != nil {
 				return err
 			}
@@ -237,7 +237,7 @@ func newRollbackCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandl
 				return err
 			}
 
-			cfg, _, _, err := global.LoadDeployConfig(drv, config.CLIOverrides{Force: force})
+			cfg, _, _, err := global.LoadDeployConfig(drv, overrides{Force: force})
 			if err != nil {
 				return err
 			}
@@ -260,7 +260,7 @@ func newSSLCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers) 
 		Short: "Provision Let's Encrypt TLS certificate and switch Nginx site to HTTPS",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			cfg, _, _, err := global.LoadDeployConfig(drv, config.CLIOverrides{
+			cfg, _, _, err := global.LoadDeployConfig(drv, overrides{
 				Force:    force,
 				SSLEmail: email,
 			})
@@ -288,7 +288,7 @@ func newLogsCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandlers)
 			if flags.Tail < 0 {
 				return errors.New("--tail must be >= 0")
 			}
-			cfg, _, _, err := global.LoadDeployConfig(drv, config.CLIOverrides{})
+			cfg, _, _, err := global.LoadDeployConfig(drv, overrides{})
 			if err != nil {
 				return err
 			}
@@ -309,7 +309,7 @@ func newDestroyCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandle
 		Short: "Recoverable teardown: remove containers, app images, and active Nginx configs while keeping volumes and SSL",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			cfg, _, _, err := global.LoadDeployConfig(drv, config.CLIOverrides{Force: force})
+			cfg, _, _, err := global.LoadDeployConfig(drv, overrides{Force: force})
 			if err != nil {
 				return err
 			}
@@ -327,7 +327,7 @@ func newCleanupCmd(drv drivers.AppDriver, global *GlobalOptions, h CommandHandle
 		Short: "Permanent purge (must run after destroy): delete Docker volumes, SSL certs, and deployment files",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
-			cfg, _, _, err := global.LoadDeployConfig(drv, config.CLIOverrides{Force: force})
+			cfg, _, _, err := global.LoadDeployConfig(drv, overrides{Force: force})
 			if err != nil {
 				return err
 			}
@@ -406,7 +406,7 @@ func openHostClient(ctx context.Context, cfg *config.Config, global *GlobalOptio
 		Port: cfg.Port,
 		User: cfg.User,
 		AuthProvider: &transport.KeyAuthProvider{
-			ExplicitKeyPath:  cfg.SSHKeyPath,
+			ExplicitKeyPath:  cfg.SSHKeyFile,
 			PassphrasePrompt: passPrompt,
 		},
 		HostKeyCallback: hostKeyCB,

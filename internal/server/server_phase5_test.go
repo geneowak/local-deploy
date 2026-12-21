@@ -264,10 +264,15 @@ func scaffoldTestProject(t *testing.T, appName string) (drivers.AppDriver, strin
 		t.Fatalf("setup.Run(%s) failed: %v", appName, err)
 	}
 	envPath := filepath.Join(dir, ".env.deploy.example")
-	cfg, appEnv, err := config.LoadFile(envPath, drv.Defaults(), config.CLIOverrides{Force: true})
+	values, err := config.ParseEnvFile(envPath)
 	if err != nil {
-		t.Fatalf("LoadFile failed: %v", err)
+		t.Fatal(err)
 	}
+	cfg, appEnv, err := config.Parse(values, config.Options{Defaults: drv.Defaults(), LookupEnv: func(string) (string, bool) { return "", false }})
+	if err != nil {
+		t.Fatalf("config.Parse failed: %v", err)
+	}
+	cfg.Force = true
 	cfg.HealthInitialDelay = 0
 	cfg.HealthInterval = 20 * time.Millisecond
 	cfg.HealthTimeout = 500 * time.Millisecond

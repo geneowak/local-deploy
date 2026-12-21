@@ -44,8 +44,8 @@ func (d *Driver) Description() string {
 	return "Deploy a static Single-Page Application (Node build -> unprivileged Nginx)"
 }
 
-func (d *Driver) Defaults() config.DriverDefaults {
-	return config.DriverDefaults{
+func (d *Driver) Defaults() config.Defaults {
+	return config.Defaults{
 		ContainerPort:     8080,
 		ContainerUID:      101,
 		ContainerGID:      101,

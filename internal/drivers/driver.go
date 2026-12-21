@@ -42,7 +42,7 @@ type RemoteRunner interface {
 type AppDriver interface {
 	Name() string
 	Description() string
-	Defaults() config.DriverDefaults
+	Defaults() config.Defaults
 	RollbackPolicy() (mode RollbackMode, reason string)
 	ProxyTemplates(webserver string) (fs.FS, error)
 	ExtractBuildArgs(appEnv map[string]string, extraBuildArgs []string, dockerfileContent string) (args map[string]string, warnings []string, err error)

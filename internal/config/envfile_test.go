@@ -1,27 +1,9 @@
 package config
 
 import (
-	"path/filepath"
 	"reflect"
 	"testing"
 )
-
-func TestResolveEnvFilePath(t *testing.T) {
-	dir := "/workspace/my-app"
-
-	if got := ResolveEnvFilePath(dir, "", ""); got != filepath.Join(dir, ".env.deploy") {
-		t.Fatalf("default path = %q, want .env.deploy", got)
-	}
-	if got := ResolveEnvFilePath(dir, "production", ""); got != filepath.Join(dir, ".env.deploy.production") {
-		t.Fatalf("env path = %q, want .env.deploy.production", got)
-	}
-	if got := ResolveEnvFilePath(dir, "production", "configs/custom.env"); got != filepath.Join(dir, "configs/custom.env") {
-		t.Fatalf("relative explicit config = %q", got)
-	}
-	if got := ResolveEnvFilePath(dir, "production", "/etc/secrets/prod.env"); got != "/etc/secrets/prod.env" {
-		t.Fatalf("absolute explicit config = %q", got)
-	}
-}
 
 func TestParseEnvBytes_IsolationQuotesAndInterpolation(t *testing.T) {
 	t.Setenv("LOCAL_SHELL_SECRET", "MUST_NEVER_LEAK")

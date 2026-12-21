@@ -220,7 +220,7 @@ type Client struct {
 // Dial establishes a new SSH Client connection.
 func Dial(ctx context.Context, opts ClientOptions) (*Client, error) {
 	if opts.Port == 0 {
-		opts.Port = config.DefaultSSHPort
+		opts.Port = 22
 	}
 	if opts.Timeout == 0 {
 		opts.Timeout = 15 * time.Second

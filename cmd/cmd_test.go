@@ -121,7 +121,7 @@ func TestSetupAndDeployFlagPropagation(t *testing.T) {
 
 func TestMutuallyExclusiveFlagsAndMultiArchRejection(t *testing.T) {
 	dir := t.TempDir()
-	writeTempDeployEnv(t, dir, ".env.deploy", "")
+	writeTempDeployEnv(t, dir, ".env.deploy.production", "")
 
 	// --ufw and --no-ufw together must fail.
 	root := cmd.NewRootCommand(&cmd.GlobalOptions{ProjectDir: dir}, cmd.DefaultHandlers())
@@ -140,14 +140,14 @@ func TestMutuallyExclusiveFlagsAndMultiArchRejection(t *testing.T) {
 	// Multi-arch --platform flag must fail pre-flight.
 	root3 := cmd.NewRootCommand(&cmd.GlobalOptions{ProjectDir: dir}, cmd.DefaultHandlers())
 	root3.SetArgs([]string{"spa", "check", "--platform", "linux/amd64,linux/arm64"})
-	if err := root3.Execute(); err == nil || !strings.Contains(err.Error(), "multi-architecture") {
+	if err := root3.Execute(); err == nil || !strings.Contains(err.Error(), "multi-platform") {
 		t.Fatalf("expected multi-architecture error on CLI --platform, got: %v", err)
 	}
 }
 
 func TestRollbackCLIGuardsAcrossDrivers(t *testing.T) {
 	dir := t.TempDir()
-	writeTempDeployEnv(t, dir, ".env.deploy", "")
+	writeTempDeployEnv(t, dir, ".env.deploy.production", "")
 
 	var lastDecision drivers.RollbackDecision
 	called := false
@@ -189,7 +189,7 @@ func TestRollbackCLIGuardsAcrossDrivers(t *testing.T) {
 	// 4. SPA rollback succeeds by default.
 	called = false
 	r4 := cmd.NewRootCommand(&cmd.GlobalOptions{ProjectDir: dir}, handlers)
-	r4.SetArgs([]string{"spa", "rollback"})
+	r4.SetArgs([]string{"spa", "rollback", "-e", "production"})
 	if err := r4.Execute(); err != nil {
 		t.Fatalf("expected spa rollback to reach handler, got: %v", err)
 	}
@@ -200,7 +200,7 @@ func TestRollbackCLIGuardsAcrossDrivers(t *testing.T) {
 
 func TestRemainingSubcommandsRouteFlagsAndConfig(t *testing.T) {
 	dir := t.TempDir()
-	writeTempDeployEnv(t, dir, ".env.deploy", "")
+	writeTempDeployEnv(t, dir, ".env.deploy.production", "")
 
 	var hit []string
 	h := cmd.DefaultHandlers()
