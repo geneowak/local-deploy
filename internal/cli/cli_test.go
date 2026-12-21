@@ -228,8 +228,10 @@ func TestReleaseVersion(t *testing.T) {
 		"(devel)":                            "",
 		"":                                   "",
 		"v0.0.0-20261221152122-0123456789ab": "",
-		"v0.0.0-20261221152122-0123456789ab+dirty": "",
-		"v0.3.1-0.20261221152122-0123456789ab":     "",
+		"v0.0.0-20261221152122-0123456789ab+dirty":  "",
+		"v0.3.1-0.20261221152122-0123456789ab":      "",
+		"v0.3.0-rc.1.0.20261221152122-0123456789ab": "",
+		"v0.3.0+dirty": "",
 	} {
 		if got := releaseVersion(&debug.BuildInfo{Main: debug.Module{Version: v}}); got != want {
 			t.Errorf("releaseVersion(%q) = %q, want %q", v, got, want)
