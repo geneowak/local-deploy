@@ -28,6 +28,10 @@ type fakeConn struct{ closed bool }
 
 func (*fakeConn) Run(context.Context, string) (string, error)     { return "", nil }
 func (*fakeConn) RunSudo(context.Context, string) (string, error) { return "", nil }
+func (*fakeConn) Privileged(context.Context, string, []string, []byte) (string, error) {
+	return "", nil
+}
+func (*fakeConn) PrivilegeMode(context.Context) (string, error) { return "sudo-nopasswd", nil }
 func (*fakeConn) RunStreaming(_ context.Context, _ string, stdin io.Reader, _, _ io.Writer) error {
 	if stdin != nil {
 		_, _ = io.Copy(io.Discard, stdin)
@@ -62,9 +66,9 @@ func (nopProxy) Install(context.Context) error                       { return ni
 func (nopProxy) ApplySite(context.Context, proxy.Site) error         { return nil }
 func (nopProxy) SwitchUpstream(context.Context, proxy.Site) error    { return nil }
 func (nopProxy) EnableTLS(context.Context, proxy.Site, string) error { return nil }
-func (nopProxy) RemoveSite(context.Context, string) error            { return nil }
-func (nopProxy) DeleteCertificate(context.Context, string) error     { return nil }
-func (nopProxy) Status(context.Context, string, string) (proxy.Status, error) {
+func (nopProxy) RemoveSite(context.Context, proxy.Site) error        { return nil }
+func (nopProxy) DeleteCertificate(context.Context, proxy.Site) error { return nil }
+func (nopProxy) Status(context.Context, proxy.Site) (proxy.Status, error) {
 	return proxy.Status{ServiceActive: true}, nil
 }
 

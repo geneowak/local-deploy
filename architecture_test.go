@@ -16,7 +16,7 @@ const module = "github.com/geneowak/local-deploy/"
 // knowledge, so each can be understood and tested alone (see docs/architecture.md).
 var layers = map[string][]string{
 	"cli":               {"compose", "config", "deploy", "docker", "driver", "drivers", "proxy", "remote", "setup", "ui"},
-	"deploy":            {"compose", "config", "docker", "driver", "proxy", "ui"},
+	"deploy":            {"compose", "config", "docker", "driver", "helper", "proxy", "ui"},
 	"setup":             {"config", "driver", "ui"},
 	"driver/drivertest": {"compose", "config", "docker", "driver", "proxy"},
 	"drivers":           {"driver", "drivers/generic", "drivers/golang", "drivers/laravel", "drivers/spa"},
@@ -28,8 +28,9 @@ var layers = map[string][]string{
 	"ui":                {},
 	"compose":           {},
 	"docker":            {},
-	"proxy":             {},
-	"remote":            {},
+	"proxy":             {"helper"},
+	"remote":            {"helper"},
+	"helper":            {},
 	"driver":            {}, // and the standard library only: drivers depend on nothing else
 }
 

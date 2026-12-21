@@ -33,15 +33,16 @@ type fakeHost struct {
 	files          map[string]string
 	cmds           []string
 	sudoCmds       []string
-	ssOutput       string // `ss -tlnH` listeners
-	psOutput       string // `docker compose ps --format json`
-	imagesOut      string // `docker image ls`
-	logsOutput     string // streamed by RunStreaming
-	loaded         int    // images received by `docker load`
-	dialTarget     string // where DialTCP really connects
-	failOn         string // Run fails for commands containing this
-	failWrite      string // WriteFile fails for names ending in this
-	inspectOut     string // `docker inspect` of a slot container: "<status> <exit code> <restarts>"
+	privileged     []string // helper actions: "<action> <args...>"
+	ssOutput       string   // `ss -tlnH` listeners
+	psOutput       string   // `docker compose ps --format json`
+	imagesOut      string   // `docker image ls`
+	logsOutput     string   // streamed by RunStreaming
+	loaded         int      // images received by `docker load`
+	dialTarget     string   // where DialTCP really connects
+	failOn         string   // Run fails for commands containing this
+	failWrite      string   // WriteFile fails for names ending in this
+	inspectOut     string   // `docker inspect` of a slot container: "<status> <exit code> <restarts>"
 	reconnected    int
 	locks          int // currently held
 	held           map[string]bool
@@ -119,6 +120,15 @@ func (f *fakeHost) RunSudo(_ context.Context, cmd string) (string, error) {
 	f.sudoCmds = append(f.sudoCmds, cmd)
 	return "", nil
 }
+
+func (f *fakeHost) Privileged(_ context.Context, action string, args []string, _ []byte) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.privileged = append(f.privileged, strings.Join(append([]string{action}, args...), " "))
+	return "", nil
+}
+
+func (f *fakeHost) PrivilegeMode(context.Context) (string, error) { return "helper", nil }
 
 func (f *fakeHost) RunStreaming(_ context.Context, cmd string, stdin io.Reader, stdout, _ io.Writer) error {
 	var data []byte
@@ -302,19 +312,19 @@ func (p *fakeProxy) EnableTLS(_ context.Context, site proxy.Site, _ string) erro
 	return nil
 }
 
-func (p *fakeProxy) RemoveSite(_ context.Context, name string) error {
+func (p *fakeProxy) RemoveSite(_ context.Context, site proxy.Site) error {
 	p.siteExists = false
-	p.removedSites = append(p.removedSites, name)
+	p.removedSites = append(p.removedSites, site.Name)
 	return nil
 }
 
-func (p *fakeProxy) DeleteCertificate(_ context.Context, domain string) error {
+func (p *fakeProxy) DeleteCertificate(_ context.Context, site proxy.Site) error {
 	p.certExists = false
-	p.deletedCerts = append(p.deletedCerts, domain)
+	p.deletedCerts = append(p.deletedCerts, site.Domain)
 	return nil
 }
 
-func (p *fakeProxy) Status(context.Context, string, string) (proxy.Status, error) {
+func (p *fakeProxy) Status(context.Context, proxy.Site) (proxy.Status, error) {
 	var expires time.Time
 	if p.certExists {
 		expires = time.Date(2027, 2, 11, 0, 0, 0, 0, time.UTC)

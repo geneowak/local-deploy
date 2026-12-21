@@ -33,10 +33,19 @@ type testServer struct {
 	encPass    string
 	nopasswd   bool
 	sudoPass   string
+	helper     string // protocol the installed helper prints; "" means none installed
 	dir        string
 
 	mu    sync.Mutex
 	locks map[string]ssh.Channel
+	cmds  []string // every command line received
+}
+
+// commands returns every command line the server received.
+func (s *testServer) commands() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.Join(s.cmds, "\n")
 }
 
 func startServer(t *testing.T) *testServer {
@@ -203,7 +212,25 @@ func (s *testServer) session(ch ssh.Channel, requests <-chan *ssh.Request) {
 	}
 }
 
+// readLine reads one line byte by byte, as sudo -S reads the password, leaving the rest
+// of stdin for the command.
+func readLine(r io.Reader) string {
+	var line []byte
+	b := make([]byte, 1)
+	for {
+		if n, err := r.Read(b); n == 0 || err != nil || b[0] == '\n' {
+			return string(line)
+		}
+		line = append(line, b[0])
+	}
+}
+
 func (s *testServer) exec(ch ssh.Channel, cmd string) int {
+	s.mu.Lock()
+	s.cmds = append(s.cmds, cmd)
+	s.mu.Unlock()
+	const helperPath = "sudo -n /usr/local/libexec/local-deploy/helper "
+	cmd = strings.TrimPrefix(cmd, "[ -x /usr/local/libexec/local-deploy/helper ] && ")
 	switch {
 	case cmd == "uname -m":
 		_, _ = io.WriteString(ch, "aarch64\n")
@@ -214,16 +241,34 @@ func (s *testServer) exec(ch ssh.Channel, cmd string) int {
 		}
 		_, _ = io.WriteString(ch.Stderr(), "sudo: a password is required\n")
 		return 1
-	case strings.HasPrefix(cmd, "sudo -n -- "):
-		_, _ = io.WriteString(ch, "NOPASSWD:"+strings.TrimPrefix(cmd, "sudo -n -- "))
+	case strings.HasPrefix(cmd, helperPath):
+		if s.helper == "" {
+			_, _ = io.WriteString(ch.Stderr(), "sudo: a password is required\n")
+			return 1
+		}
+		args := strings.TrimPrefix(cmd, helperPath)
+		if args == "'version'" {
+			_, _ = io.WriteString(ch, s.helper+"\n")
+			return 0
+		}
+		stdin, _ := io.ReadAll(ch)
+		_, _ = io.WriteString(ch, "HELPER:"+args+"\nSTDIN:"+string(stdin))
 		return 0
-	case cmd == "sudo -S -k -p '' true", strings.HasPrefix(cmd, "sudo -S -p '' -- "):
-		pw, _ := io.ReadAll(ch)
-		if strings.TrimSpace(string(pw)) != s.sudoPass {
+	case strings.HasPrefix(cmd, "sudo -n -- "):
+		if !s.nopasswd {
+			_, _ = io.WriteString(ch.Stderr(), "sudo: a password is required\n")
+			return 1
+		}
+		stdin, _ := io.ReadAll(ch)
+		_, _ = io.WriteString(ch, "NOPASSWD:"+strings.TrimPrefix(cmd, "sudo -n -- ")+"\nSTDIN:"+string(stdin))
+		return 0
+	case strings.HasPrefix(cmd, "sudo -S -k -p '' "):
+		if readLine(ch) != s.sudoPass {
 			_, _ = io.WriteString(ch.Stderr(), "sudo: incorrect password\n")
 			return 1
 		}
-		_, _ = io.WriteString(ch, "SUDO:"+strings.TrimPrefix(cmd, "sudo -S -p '' -- "))
+		stdin, _ := io.ReadAll(ch)
+		_, _ = io.WriteString(ch, "SUDO:"+strings.TrimPrefix(cmd, "sudo -S -k -p '' -- ")+"\nSTDIN:"+string(stdin))
 		return 0
 	case strings.Contains(cmd, "exec flock "):
 		if strings.Contains(cmd, "/forbidden/") {

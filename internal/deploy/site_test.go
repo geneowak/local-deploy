@@ -3,6 +3,7 @@ package deploy_test
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -73,11 +74,13 @@ func TestForeignStateIsRefused(t *testing.T) {
 		}
 	}
 	for _, cmd := range e.host.sudoCmds {
-		if strings.Contains(cmd, "rm -rf") {
+		if strings.Contains(cmd, "rm -rf "+quoteWord(s.Config.AppDeployDir())) {
 			t.Fatalf("cleanup deleted another site's directory: %s", cmd)
 		}
 	}
 }
+
+func quoteWord(s string) string { return "'" + s + "'" }
 
 func TestInit_KeepsLivePorts(t *testing.T) {
 	s := scaffoldSite(t, "spa")
@@ -111,5 +114,64 @@ func TestCheck_BeforeInit(t *testing.T) {
 	}
 	if !strings.Contains(e.out.String(), "init` would use ports 8080/8081") {
 		t.Fatalf("check output:\n%s", e.out.String())
+	}
+}
+
+func TestInit_InstallsHelper(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts      deploy.InitOptions
+		privilege string
+		helper    bool
+	}{
+		"default":          {deploy.InitOptions{Force: true}, "auto", true},
+		"--no-helper":      {deploy.InitOptions{Force: true, NoHelper: true}, "auto", false},
+		"privilege sudo":   {deploy.InitOptions{Force: true}, "sudo", false},
+		"privilege helper": {deploy.InitOptions{Force: true}, "helper", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := scaffoldSite(t, "laravel")
+			s.Config.Privilege = tc.privilege
+			e := newEnv()
+			if err := deploy.Init(t.Context(), e.deps(""), s, tc.opts); err != nil {
+				t.Fatal(err)
+			}
+			sudo := strings.Join(e.host.sudoCmds, "\n")
+			installed := strings.Contains(sudo, "'deploy ALL=(root) NOPASSWD: /usr/local/libexec/local-deploy/helper'")
+			if installed != tc.helper {
+				t.Fatalf("helper installed = %v, want %v", installed, tc.helper)
+			}
+			if tc.helper && (!strings.Contains(sudo, `visudo -cf "$r"`) || !strings.Contains(sudo, "/etc/sudoers.d/local-deploy-deploy")) {
+				t.Fatalf("the sudoers rule is not checked with visudo:\n%s", sudo)
+			}
+			// The helper's list of deploy paths is kept in every mode.
+			if !strings.Contains(sudo, "grep -qxF -- '/opt/deployments' /etc/local-deploy/deploy-paths || printf '%s\\n' '/opt/deployments' >> /etc/local-deploy/deploy-paths") {
+				t.Fatalf("DEPLOY_PATH not registered:\n%s", sudo)
+			}
+			// Docker comes from Docker's apt repository, not a piped install script (M-09).
+			if !strings.Contains(sudo, "https://download.docker.com/linux/$ID") || strings.Contains(sudo, "get.docker.com") {
+				t.Fatal("init does not install Docker from the apt repository")
+			}
+			// Data paths are prepared by the helper, after state.json exists for it to check.
+			if len(e.host.privileged) == 0 || !strings.HasPrefix(e.host.privileged[0], "prepare-path /opt/deployments example_com data/storage ") {
+				t.Fatalf("helper calls: %v", e.host.privileged)
+			}
+		})
+	}
+}
+
+func TestCheckAndStatus_ReportPrivilege(t *testing.T) {
+	s := scaffoldSite(t, "spa")
+	e := newEnv()
+	e.proxy.active = true
+	mustSaveState(t, e.host, s, activeState(s))
+	if err := deploy.Check(t.Context(), e.deps(""), s, deploy.CheckOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(e.out.String(), "privileged actions work (helper;") || !slices.Contains(e.host.privileged, "version") {
+		t.Fatalf("check output:\n%s", e.out.String())
+	}
+	report, err := deploy.Status(t.Context(), e.deps(""), s)
+	if err != nil || report.Privilege != "helper" || !strings.Contains(report.Text(), "Privileges:  helper") {
+		t.Fatalf("Status = %+v, %v", report, err)
 	}
 }

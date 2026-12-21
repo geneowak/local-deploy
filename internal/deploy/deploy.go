@@ -303,7 +303,7 @@ func (r *release) cutover(ctx context.Context) error {
 	}
 	con.Stepf("Moving traffic to %s (port %d)", r.slot, port)
 
-	status, err := r.d.Proxy.Status(ctx, cfg.Domain, cfg.SanitizedDomain)
+	status, err := r.d.Proxy.Status(ctx, r.s.proxySite(0, false))
 	if err != nil {
 		return err
 	}

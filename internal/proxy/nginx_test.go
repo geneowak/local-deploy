@@ -2,13 +2,16 @@ package proxy_test
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"io/fs"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/geneowak/local-deploy/internal/helper"
 	"github.com/geneowak/local-deploy/internal/proxy"
 )
 
@@ -21,7 +24,7 @@ var templates = fstest.MapFS{
 func testSite() proxy.Site {
 	return proxy.Site{
 		Domain: "example.com", Name: "example_com", Aliases: []string{"www.example.com"}, RedirectAliases: true,
-		Port: 8081, ClientMaxBodySize: "20m", Templates: templates, StagingDir: "/opt/deployments/example_com/.nginx",
+		Port: 8081, ClientMaxBodySize: "20m", Templates: templates, Root: "/opt/deployments",
 	}
 }
 
@@ -102,17 +105,23 @@ type errFS struct{}
 
 func (errFS) Open(string) (fs.File, error) { return nil, fs.ErrPermission }
 
-// fakeHost records commands and staged files.
+// fakeHost records commands and helper actions.
 type fakeHost struct {
 	runs, sudos []string
-	written     map[string]string
+	actions     []action
 	runOut      map[string]string
-	sudoOut     string
-	sudoErr     error
+	privOut     string
+	err         error // RunSudo and Privileged fail with it
+}
+
+type action struct {
+	name  string
+	args  []string
+	stdin string
 }
 
 func newFakeHost() *fakeHost {
-	return &fakeHost{written: map[string]string{}, runOut: map[string]string{}}
+	return &fakeHost{runOut: map[string]string{}}
 }
 
 func (h *fakeHost) Run(_ context.Context, cmd string) (string, error) {
@@ -127,40 +136,44 @@ func (h *fakeHost) Run(_ context.Context, cmd string) (string, error) {
 
 func (h *fakeHost) RunSudo(_ context.Context, cmd string) (string, error) {
 	h.sudos = append(h.sudos, cmd)
-	return h.sudoOut, h.sudoErr
+	return "", h.err
 }
 
-func (h *fakeHost) WriteFile(_ context.Context, name string, data []byte, perm fs.FileMode) error {
-	if perm != 0o644 {
-		return errors.New("unexpected mode")
-	}
-	h.written[name] = string(data)
-	return nil
+func (h *fakeHost) Privileged(_ context.Context, name string, args []string, stdin []byte) (string, error) {
+	h.actions = append(h.actions, action{name, args, string(stdin)})
+	return h.privOut, h.err
 }
+
+// files decodes an nginx-apply input.
+func files(t *testing.T, stdin string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for line := range strings.Lines(stdin) {
+		kind, data, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
+		raw, err := base64.StdEncoding.DecodeString(data)
+		if err != nil {
+			t.Fatalf("line %q: %v", line, err)
+		}
+		out[kind] = string(raw)
+	}
+	return out
+}
+
+var siteArgs = []string{"/opt/deployments", "example_com"}
 
 func TestNginx_ApplySite(t *testing.T) {
 	host := newFakeHost()
 	if err := proxy.NewNginx(host).ApplySite(t.Context(), testSite()); err != nil {
 		t.Fatal(err)
 	}
-	// H-09: content travels via WriteFile (stdin), never inside the sudo command line.
-	if len(host.written) != 2 || !strings.Contains(host.written["/opt/deployments/example_com/.nginx/site.conf"], "names=example.com") {
-		t.Fatalf("staged files = %v", host.written)
+	a := host.actions[0]
+	if a.name != helper.NginxApply || !slices.Equal(a.args, siteArgs) {
+		t.Fatalf("action %+v", a)
 	}
-	script := host.sudos[0]
-	for _, want := range []string{
-		"install -m 0644 -o root -g root '/opt/deployments/example_com/.nginx/upstream.conf' '/etc/nginx/conf.d/example_com-upstream.conf'",
-		"install -m 0644 -o root -g root '/opt/deployments/example_com/.nginx/site.conf' '/etc/nginx/sites-available/example_com.conf'",
-		"ln -sfn '/etc/nginx/sites-available/example_com.conf' '/etc/nginx/sites-enabled/example_com.conf'",
-		"if ! nginx -t; then if [ -f '/etc/nginx/conf.d/example_com-upstream.conf.local-deploy.bak' ]; then mv -f",
-		"systemctl reload nginx",
-	} {
-		if !strings.Contains(script, want) {
-			t.Errorf("apply script lacks %q:\n%s", want, script)
-		}
-	}
-	if strings.Contains(script, "names=example.com") {
-		t.Fatal("file content leaked into the sudo command")
+	// H-09: content travels on stdin, never in a command line.
+	got := files(t, a.stdin)
+	if !strings.HasPrefix(got["upstream"], "upstream example_com-backend") || !strings.Contains(got["site"], "names=example.com") {
+		t.Fatalf("files sent: %v", got)
 	}
 }
 
@@ -169,8 +182,8 @@ func TestNginx_SwitchUpstream(t *testing.T) {
 	if err := proxy.NewNginx(host).SwitchUpstream(t.Context(), testSite()); err != nil {
 		t.Fatal(err)
 	}
-	if len(host.written) != 1 || strings.Contains(host.sudos[0], "ln -sfn") || strings.Contains(host.sudos[0], "sites-available") {
-		t.Fatalf("SwitchUpstream must only touch the upstream: %v\n%s", host.written, host.sudos[0])
+	if got := files(t, host.actions[0].stdin); len(got) != 1 || got["upstream"] == "" {
+		t.Fatalf("SwitchUpstream must only send the upstream: %v", got)
 	}
 }
 
@@ -183,8 +196,8 @@ func TestNginx_EnableTLS(t *testing.T) {
 	if host.sudos[0] != want {
 		t.Fatalf("certbot = %q", host.sudos[0])
 	}
-	if !strings.HasPrefix(host.written["/opt/deployments/example_com/.nginx/site.conf"], "https example.com") {
-		t.Fatalf("TLS site not applied: %v", host.written)
+	if got := files(t, host.actions[0].stdin); !strings.HasPrefix(got["site"], "https example.com") {
+		t.Fatalf("TLS site not applied: %v", got)
 	}
 }
 
@@ -192,34 +205,47 @@ func TestNginx_StatusRemoveAndDelete(t *testing.T) {
 	host := newFakeHost()
 	host.runOut["systemctl is-active nginx"] = "active\n"
 	host.runOut["sites-enabled"] = "present\n"
-	host.sudoOut = "notAfter=Feb 11 23:59:59 2027 GMT\n"
+	host.privOut = "notAfter=Feb 11 23:59:59 2027 GMT\n"
 	ng := proxy.NewNginx(host)
 
-	st, err := ng.Status(t.Context(), "example.com", "example_com")
+	st, err := ng.Status(t.Context(), testSite())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !st.ServiceActive || !st.SiteConfigured || !st.CertExists || st.CertExpiresAt.Year() != 2027 {
 		t.Fatalf("Status = %+v", st)
 	}
+	if a := host.actions[0]; a.name != helper.CertInfo || !slices.Equal(a.args, siteArgs) {
+		t.Fatalf("certificate read with %+v", a)
+	}
 
-	host.sudoOut = ""
+	host.privOut = ""
 	host.runOut = map[string]string{}
-	if st, _ := ng.Status(t.Context(), "example.com", "example_com"); st.ServiceActive || st.SiteConfigured || st.CertExists {
+	if st, _ := ng.Status(t.Context(), testSite()); st.ServiceActive || st.SiteConfigured || st.CertExists {
 		t.Fatalf("empty Status = %+v", st)
 	}
+	// Before init the helper refuses the site: there is no certificate either.
+	host.err = errors.New("not a local-deploy site")
+	if st, err := ng.Status(t.Context(), testSite()); err != nil || st.CertExists {
+		t.Fatalf("Status before init = %+v, %v", st, err)
+	}
+	host.err = nil
 
-	if err := ng.RemoveSite(t.Context(), "example_com"); err != nil {
+	host.actions = nil
+	if err := ng.RemoveSite(t.Context(), testSite()); err != nil {
 		t.Fatal(err)
 	}
-	if err := ng.DeleteCertificate(t.Context(), "example.com"); err != nil {
+	if err := ng.DeleteCertificate(t.Context(), testSite()); err != nil {
 		t.Fatal(err)
+	}
+	if len(host.actions) != 2 || host.actions[0].name != helper.NginxRemove || host.actions[1].name != helper.CertDelete || !slices.Equal(host.actions[1].args, siteArgs) {
+		t.Fatalf("actions %+v", host.actions)
 	}
 	if err := ng.Install(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	joined := strings.Join(host.sudos, "\n")
-	for _, want := range []string{"rm -f '/etc/nginx/sites-enabled/example_com.conf'", "certbot delete --non-interactive --cert-name 'example.com'", "apt-get install",
+	for _, want := range []string{"apt-get install",
 		"> /etc/nginx/conf.d/00-local-deploy.conf", "$local_deploy_connection_upgrade", "return 444", "-out /etc/nginx/local-deploy/default.crt"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in:\n%s", want, joined)
@@ -229,24 +255,24 @@ func TestNginx_StatusRemoveAndDelete(t *testing.T) {
 
 func TestNginx_Errors(t *testing.T) {
 	host := newFakeHost()
-	host.sudoErr = errors.New("nginx: [emerg] unknown directive")
+	host.err = errors.New("nginx: [emerg] unknown directive")
 	ng := proxy.NewNginx(host)
 	site := testSite()
 	checks := map[string]error{
 		"ApplySite":         ng.ApplySite(t.Context(), site),
 		"SwitchUpstream":    ng.SwitchUpstream(t.Context(), site),
 		"EnableTLS":         ng.EnableTLS(t.Context(), site, "a@b.c"),
-		"RemoveSite":        ng.RemoveSite(t.Context(), "example_com"),
-		"DeleteCertificate": ng.DeleteCertificate(t.Context(), "example.com"),
+		"RemoveSite":        ng.RemoveSite(t.Context(), site),
+		"DeleteCertificate": ng.DeleteCertificate(t.Context(), site),
 		"Install":           ng.Install(t.Context()),
 	}
 	for name, err := range checks {
 		if err == nil {
-			t.Errorf("%s succeeded despite a sudo failure", name)
+			t.Errorf("%s succeeded despite a host failure", name)
 		}
 	}
-	site.StagingDir = ""
+	site.Root = ""
 	if err := proxy.NewNginx(newFakeHost()).ApplySite(t.Context(), site); err == nil {
-		t.Fatal("ApplySite without a staging directory succeeded")
+		t.Fatal("ApplySite without a deploy path succeeded")
 	}
 }

@@ -2,8 +2,8 @@
 // an upstream that points at the live blue/green slot, and Let's Encrypt certificates.
 //
 // Nginx is the only implementation. It renders a driver's templates (overlaid with any
-// project overrides), streams the files to the host over stdin, and installs them with a
-// single sudo script that runs `nginx -t` and restores the previous files on failure.
+// project overrides) and hands the files, over stdin, to the host's privileged helper,
+// which installs them, runs `nginx -t` and restores the previous files on failure.
 package proxy
 
 import (
@@ -27,8 +27,10 @@ var Templates = []string{UpstreamTemplate, SiteHTTPTemplate, SiteTLSTemplate}
 // Runner runs commands on the deployment host. *remote.Client satisfies it.
 type Runner interface {
 	Run(ctx context.Context, command string) (string, error)
+	// RunSudo runs a command with full root, for host setup (`init`) and certbot (`ssl`).
 	RunSudo(ctx context.Context, command string) (string, error)
-	WriteFile(ctx context.Context, name string, data []byte, perm fs.FileMode) error
+	// Privileged runs one of the helper's validated actions as root (see internal/helper).
+	Privileged(ctx context.Context, action string, args []string, stdin []byte) (string, error)
 }
 
 // Site is one site's proxy configuration.
@@ -41,7 +43,7 @@ type Site struct {
 	ClientMaxBodySize string
 	TLS               bool   // render the HTTPS site template
 	Templates         fs.FS  // the three template files; see WithOverrides
-	StagingDir        string // host directory the SSH user can write, used to upload files
+	Root              string // DEPLOY_PATH, which holds the site directory Root/Name
 }
 
 // Status describes the proxy on the host and the site's certificate.
@@ -64,11 +66,12 @@ type Proxy interface {
 	// the HTTPS site configuration.
 	EnableTLS(ctx context.Context, site Site, email string) error
 	// RemoveSite removes the site's files and reloads the proxy. Certificates are kept.
-	RemoveSite(ctx context.Context, name string) error
-	// DeleteCertificate deletes the certificate for domain, if there is one.
-	DeleteCertificate(ctx context.Context, domain string) error
-	// Status reports whether the proxy runs, whether the site is configured, and its certificate.
-	Status(ctx context.Context, domain, name string) (Status, error)
+	RemoveSite(ctx context.Context, site Site) error
+	// DeleteCertificate deletes the site's certificate, if there is one.
+	DeleteCertificate(ctx context.Context, site Site) error
+	// Status reports whether the proxy runs, whether the site is configured, and its
+	// certificate. Only Domain, Name and Root of site are used.
+	Status(ctx context.Context, site Site) (Status, error)
 }
 
 // WithOverrides returns a template set in which files present in overrides replace those

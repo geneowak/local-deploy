@@ -11,12 +11,14 @@ import (
 
 	"github.com/geneowak/local-deploy/internal/compose"
 	"github.com/geneowak/local-deploy/internal/config"
+	"github.com/geneowak/local-deploy/internal/helper"
 	"github.com/geneowak/local-deploy/internal/ui"
 )
 
 // InitOptions are the command-line options of `init`.
 type InitOptions struct {
-	Force bool // skip the confirmation
+	Force    bool // skip the confirmation
+	NoHelper bool // do not install the privileged helper (DEPLOY_PRIVILEGE=sudo implies it)
 }
 
 // portsLockWait bounds the wait for another site's init on the same host; port
@@ -25,9 +27,10 @@ const portsLockWait = 30 * time.Second
 
 // Init prepares the host for the site. It is idempotent: it installs Docker, the Compose
 // plugin, nginx and Certbot if missing, makes DEPLOY_PATH writable for the deploy user,
-// optionally configures UFW, then creates the site directory, allocates the slot ports,
-// writes state.json and serves the site over HTTP. Re-running it is also how a site
-// switches to another app driver.
+// installs the privileged helper, optionally configures UFW, then creates the site
+// directory, allocates the slot ports, writes state.json and serves the site over HTTP.
+// Re-running it is also how a site switches to another app driver, and how the helper
+// is upgraded.
 func Init(ctx context.Context, d Deps, s Site, opts InitOptions) error {
 	con, cfg, h := d.Console, s.Config, d.Host
 	if err := confirm(d, opts.Force, fmt.Sprintf("Set up %s@%s for %s?", cfg.User, cfg.Host, cfg.Domain)); err != nil {
@@ -48,7 +51,16 @@ func Init(ctx context.Context, d Deps, s Site, opts InitOptions) error {
 	if err := prepareDeployPath(ctx, h, cfg); err != nil {
 		return err
 	}
-	// New group memberships (docker, local-deploy) apply to new SSH sessions only.
+	if opts.NoHelper || cfg.Privilege == "sudo" {
+		con.Infof("Not installing the helper: deploys use sudo for their root actions")
+	} else {
+		con.Stepf("Installing the local-deploy helper and its sudoers rule")
+		if err := installHelper(ctx, h, cfg.User); err != nil {
+			return err
+		}
+	}
+	// New group memberships (docker, local-deploy) apply to new SSH sessions only. The
+	// reconnect also makes the client look for the helper again.
 	if err := h.Reconnect(ctx); err != nil {
 		return fmt.Errorf("reconnect after joining the docker group: %w", err)
 	}
@@ -89,15 +101,15 @@ func Init(ctx context.Context, d Deps, s Site, opts InitOptions) error {
 	con.Stepf("Creating %s", siteDir)
 	// The deploy user owns the site directory (the lock created it). Root is used only to
 	// hand the driver's data paths to the container user, never recursively (H-04).
-	if _, err := h.Run(ctx, fmt.Sprintf("mkdir -p %[1]s/shared %[1]s/data %[1]s/.nginx-staging && chmod 0700 %[1]s/shared %[1]s/.nginx-staging", quote(siteDir))); err != nil {
+	if _, err := h.Run(ctx, fmt.Sprintf("mkdir -p %[1]s/shared %[1]s/data && chmod 0700 %[1]s/shared", quote(siteDir))); err != nil {
 		return fmt.Errorf("create site directories: %w", err)
 	}
-	if err := preparePaths(ctx, h, cfg, hostPaths(s.Driver, composeBindMounts(ctx, s))); err != nil {
-		return err
-	}
-
+	// The helper acts only on directories with a state.json, so state comes first.
 	st, err := saveSiteState(ctx, d, s, existing)
 	if err != nil {
+		return err
+	}
+	if err := preparePaths(ctx, h, cfg, hostPaths(s.Driver, composeBindMounts(ctx, s))); err != nil {
 		return err
 	}
 	upstream := st.BluePort
@@ -164,26 +176,73 @@ func saveSiteState(ctx context.Context, d Deps, s Site, existing *State) (*State
 // without root (Q-18).
 const deployGroup = "local-deploy"
 
+// prepareDeployPath creates DEPLOY_PATH for the deploy group and registers it in the
+// root-owned list of paths the helper acts on.
 func prepareDeployPath(ctx context.Context, h Host, cfg *config.Config) error {
-	script := fmt.Sprintf("groupadd -f %[1]s && usermod -aG %[1]s %[2]s && mkdir -p %[3]s && chown root:%[1]s %[3]s && chmod 2775 %[3]s",
-		deployGroup, quote(cfg.User), quote(cfg.DeployPath))
+	paths := helper.DeployPathsFile
+	script := strings.Join([]string{
+		fmt.Sprintf("groupadd -f %[1]s && usermod -aG %[1]s %[2]s && mkdir -p %[3]s && chown root:%[1]s %[3]s && chmod 2775 %[3]s",
+			deployGroup, quote(cfg.User), quote(cfg.DeployPath)),
+		fmt.Sprintf("mkdir -p %s && touch %s && chmod 0644 %s", path.Dir(paths), paths, paths),
+		fmt.Sprintf("{ grep -qxF -- %[1]s %[2]s || printf '%%s\\n' %[1]s >> %[2]s; }", quote(cfg.DeployPath), paths),
+	}, " && ")
 	if _, err := h.RunSudo(ctx, script); err != nil {
 		return fmt.Errorf("prepare %s: %w", cfg.DeployPath, err)
 	}
 	return nil
 }
 
+// installDocker installs Docker Engine and the Compose plugin from Docker's apt repository
+// (M-09), unless both are already there, and adds the deploy user to the docker group.
 func installDocker(ctx context.Context, h Host, user string) error {
+	repo := strings.Join([]string{
+		". /etc/os-release",
+		`case "$ID" in ubuntu|debian) ;; *) echo "local-deploy installs Docker on Ubuntu and Debian only, not $ID" >&2; exit 1;; esac`,
+		"apt-get update -qq",
+		"apt-get install -y -qq ca-certificates curl",
+		"install -m 0755 -d /etc/apt/keyrings",
+		`curl -fsSL "https://download.docker.com/linux/$ID/gpg" -o /etc/apt/keyrings/docker.asc`,
+		"chmod a+r /etc/apt/keyrings/docker.asc",
+		`echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$ID $VERSION_CODENAME stable" > /etc/apt/sources.list.d/docker.list`,
+		"apt-get update -qq",
+		"apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin",
+	}, " && ")
 	script := strings.Join([]string{
 		"export DEBIAN_FRONTEND=noninteractive",
-		"if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then " +
-			"apt-get update -qq && apt-get install -y -qq ca-certificates curl gnupg && " +
-			"curl -fsSL https://get.docker.com | sh; fi",
+		"if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then " + repo + "; fi",
 		"systemctl enable --now docker",
 		"usermod -aG docker " + quote(user),
 	}, " && ")
 	if _, err := h.RunSudo(ctx, script); err != nil {
 		return fmt.Errorf("install docker: %w", err)
+	}
+	return nil
+}
+
+// installHelper installs the privileged helper, root-owned, and a sudoers rule that lets
+// the deploy user run it, and only it, without a password. visudo checks the rule before
+// it is put in place.
+func installHelper(ctx context.Context, h Host, user string) error {
+	dir := path.Dir(helper.Path)
+	// sudo ignores sudoers.d files whose names contain a dot.
+	rules := "/etc/sudoers.d/local-deploy-" + strings.ReplaceAll(user, ".", "_")
+	rule := fmt.Sprintf("%s ALL=(root) NOPASSWD: %s", user, helper.Path)
+	script := strings.Join([]string{
+		"set -e",
+		"mkdir -p " + dir,
+		fmt.Sprintf("t=$(mktemp %s/.helper.XXXXXX)", dir),
+		fmt.Sprintf("printf '%%s' %s > \"$t\"", quote(helper.Script)),
+		`chown root:root "$t"`,
+		`chmod 0755 "$t"`,
+		fmt.Sprintf(`mv -f "$t" %s`, helper.Path),
+		"r=$(mktemp /etc/sudoers.d/.local-deploy.XXXXXX)",
+		fmt.Sprintf(`printf '%%s\n' %s > "$r"`, quote(rule)),
+		`chmod 0440 "$r"`,
+		`if ! visudo -cf "$r" >/dev/null; then rm -f "$r"; echo "visudo rejected the helper's sudoers rule" >&2; exit 1; fi`,
+		fmt.Sprintf(`mv -f "$r" %s`, rules),
+	}, "\n")
+	if _, err := h.RunSudo(ctx, script); err != nil {
+		return fmt.Errorf("install the helper: %w", err)
 	}
 	return nil
 }

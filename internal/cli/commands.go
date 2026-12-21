@@ -203,6 +203,7 @@ func (inv *invocation) initCmd() *cobra.Command {
 	}
 	c.Flags().BoolVar(&opts.Force, "force", false, "do not ask for confirmation")
 	c.Flags().Bool("ufw", true, "enable the UFW firewall, allowing SSH, 80 and 443 (--ufw=false to skip)")
+	c.Flags().BoolVar(&opts.NoHelper, "no-helper", false, "do not install the privileged helper; deploys then need sudo (DEPLOY_PRIVILEGE=sudo)")
 	return c
 }
 

@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/geneowak/local-deploy/internal/deploy"
 	"time"
 
 	"github.com/geneowak/local-deploy/internal/config"
+	"github.com/geneowak/local-deploy/internal/deploy"
 	"github.com/geneowak/local-deploy/internal/remote"
 	"github.com/geneowak/local-deploy/internal/ui"
 )
@@ -24,6 +24,23 @@ func (c sshConn) Lock(ctx context.Context, name string, wait time.Duration) (dep
 		return nil, err
 	}
 	return l, nil
+}
+
+func (c sshConn) Privileged(ctx context.Context, action string, args []string, stdin []byte) (string, error) {
+	out, err := c.Client.Privileged(ctx, action, args, stdin)
+	return out, helperHint(err)
+}
+
+func (c sshConn) PrivilegeMode(ctx context.Context) (string, error) {
+	mode, err := c.Client.PrivilegeMode(ctx)
+	return mode, helperHint(err)
+}
+
+func helperHint(err error) error {
+	if errors.Is(err, remote.ErrHelperUnavailable) {
+		return ui.WithHint(err, "run `local-deploy init` to install or upgrade the helper, or set DEPLOY_PRIVILEGE=sudo")
+	}
+	return err
 }
 
 // dialSSH connects with the credentials in cfg (key content, key file, ssh-agent or the
@@ -48,6 +65,7 @@ func dialSSH(ctx context.Context, cfg *config.Config, p *ui.Prompter) (Conn, err
 		},
 		HostKeys:     hostKeys,
 		SudoPassword: sudoPassword(cfg, p),
+		Privilege:    cfg.Privilege,
 	})
 	if err != nil {
 		return nil, err

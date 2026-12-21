@@ -31,6 +31,10 @@ var (
 	bodySizeRegex    = regexp.MustCompile(`^[1-9][0-9]*[kKmMgG]?$`)
 	varNameRegex     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	environmentRegex = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`) // the <env> in .env.deploy.<env>
+	// userRegex is a portable user name; it also ends up in the helper's sudoers rule.
+	userRegex = regexp.MustCompile(`^[a-z_][a-z0-9_.-]{0,31}$`)
+	// deployPathRegex limits DEPLOY_PATH to what the privileged helper accepts.
+	deployPathRegex = regexp.MustCompile(`^(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$`)
 )
 
 // Defaults are an app driver's fallbacks for settings the env file leaves unset.
@@ -70,6 +74,7 @@ type Config struct {
 	SSHKeyPassphrase Secret
 	KnownHosts       []byte // pinned known_hosts lines; nil means ~/.ssh/known_hosts with a first-use prompt
 	SudoPassword     Secret
+	Privilege        string // DEPLOY_PRIVILEGE: auto, helper or sudo
 
 	DeployPath  string
 	Platform    string
@@ -250,6 +255,12 @@ func checkKeys(deployEnv map[string]string) error {
 func (c *Config) validate() error {
 	if !appNameRegex.MatchString(c.App) {
 		return fmt.Errorf("invalid DEPLOY_APP %q: use a driver name such as laravel, spa, go or generic", c.App)
+	}
+	if !userRegex.MatchString(c.User) {
+		return fmt.Errorf("invalid DEPLOY_USER %q: use a user name such as deploy", c.User)
+	}
+	if !deployPathRegex.MatchString(c.DeployPath) || slices.Contains(strings.Split(c.DeployPath, "/"), "..") {
+		return fmt.Errorf("invalid DEPLOY_PATH %q: use an absolute path of letters, digits, '.', '_' and '-'", c.DeployPath)
 	}
 	if !domainRegex.MatchString(c.Domain) {
 		return fmt.Errorf("invalid DEPLOY_DOMAIN %q: use a bare domain name without scheme or path", c.Domain)

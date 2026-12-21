@@ -78,7 +78,7 @@ func TestParse_DefaultsAndDriverFallbacks(t *testing.T) {
 	want := &Config{
 		App: "laravel", Host: "203.0.113.10", Port: 22, User: "deploy",
 		Domain: "example.com", SanitizedDomain: "example_com", RedirectAliases: true,
-		DeployPath: "/opt/deployments", Platform: "auto", Dockerfile: "Dockerfile", ComposeFile: "docker-compose.deploy.yml",
+		Privilege: "auto", DeployPath: "/opt/deployments", Platform: "auto", Dockerfile: "Dockerfile", ComposeFile: "docker-compose.deploy.yml",
 		WebServer: "nginx", NginxTemplateDir: ".deploy/nginx", ClientMaxBodySize: "20m",
 		SSLEmail: "admin@example.com", UFW: true,
 		ContainerPort: 9000, ContainerUID: 1337, ContainerGID: 1000, StopGracePeriod: time.Minute,
@@ -131,6 +131,7 @@ func TestParse_EverySetting(t *testing.T) {
 		"DEPLOY_POST_START_CMD", "  php artisan cache:clear ",
 		"DEPLOY_KEEP_RELEASES", "5",
 		"DEPLOY_DISABLE_ROLLBACK", "0",
+		"DEPLOY_PRIVILEGE", "Helper",
 	), Options{Defaults: fixed(Defaults{DisableRollback: true})})
 
 	checks := []struct {
@@ -163,6 +164,7 @@ func TestParse_EverySetting(t *testing.T) {
 		{"PostStartCmd", cfg.PostStartCmd, "php artisan cache:clear"},
 		{"KeepReleases", cfg.KeepReleases, 5},
 		{"DisableRollback", cfg.DisableRollback, false},
+		{"Privilege", cfg.Privilege, "helper"},
 		{"AllDomains", cfg.AllDomains(), []string{"example.com", "www.example.com", "api.example.com"}},
 	}
 	for _, c := range checks {
@@ -217,6 +219,12 @@ func TestParse_InvalidValues(t *testing.T) {
 		{[]string{"DEPLOY_PORT", "ssh"}, "invalid DEPLOY_PORT"},
 		{[]string{"DEPLOY_PATH", "relative/path"}, "invalid DEPLOY_PATH"},
 		{[]string{"DEPLOY_PATH", "/"}, "invalid DEPLOY_PATH"},
+		{[]string{"DEPLOY_PATH", "/opt/../etc"}, "invalid DEPLOY_PATH"},
+		{[]string{"DEPLOY_PATH", "/opt/my sites"}, "invalid DEPLOY_PATH"},
+		{[]string{"DEPLOY_PATH", "/opt//sites"}, "invalid DEPLOY_PATH"},
+		{[]string{"DEPLOY_USER", "Deploy User"}, "invalid DEPLOY_USER"},
+		{[]string{"DEPLOY_USER", "deploy ALL=(ALL)"}, "invalid DEPLOY_USER"},
+		{[]string{"DEPLOY_PRIVILEGE", "root"}, "invalid DEPLOY_PRIVILEGE"},
 		{[]string{"DEPLOY_PLATFORM", "linux/amd64,linux/arm64"}, "multi-platform"},
 		{[]string{"DEPLOY_PLATFORM", "windows/amd64"}, "invalid DEPLOY_PLATFORM"},
 		{[]string{"DEPLOY_BUILD_ARGS", "OK,NOT-OK"}, "invalid DEPLOY_BUILD_ARGS"},

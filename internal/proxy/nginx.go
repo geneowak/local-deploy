@@ -3,13 +3,15 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
-	"path"
 	"strings"
 	"text/template"
 	"time"
+
+	"github.com/geneowak/local-deploy/internal/helper"
 )
 
 // Nginx implements Proxy with the host's nginx and certbot (Ubuntu/Debian).
@@ -174,11 +176,7 @@ func (n *Nginx) ApplySite(ctx context.Context, site Site) error {
 	if err != nil {
 		return err
 	}
-	err = n.apply(ctx, site, []install{
-		{name: "upstream.conf", target: upstreamPath(site.Name), content: files.Upstream},
-		{name: "site.conf", target: siteAvailablePath(site.Name), content: files.Site},
-	}, true)
-	if err != nil {
+	if err := n.apply(ctx, site, files.Upstream, files.Site); err != nil {
 		return fmt.Errorf("apply nginx configuration for %s: %w", site.Domain, err)
 	}
 	return nil
@@ -190,11 +188,25 @@ func (n *Nginx) SwitchUpstream(ctx context.Context, site Site) error {
 	if err != nil {
 		return err
 	}
-	err = n.apply(ctx, site, []install{{name: "upstream.conf", target: upstreamPath(site.Name), content: files.Upstream}}, false)
-	if err != nil {
+	if err := n.apply(ctx, site, files.Upstream, ""); err != nil {
 		return fmt.Errorf("switch nginx upstream for %s to port %d: %w", site.Domain, site.Port, err)
 	}
 	return nil
+}
+
+// apply sends the files to the helper's nginx-apply action as base64 lines on stdin, so
+// their content never appears in a command line (H-09). The helper installs them, runs
+// `nginx -t`, restores the previous files if it fails, and reloads nginx.
+func (n *Nginx) apply(ctx context.Context, site Site, upstream, siteFile string) error {
+	if site.Root == "" {
+		return errors.New("no deploy path configured")
+	}
+	input := "upstream " + base64.StdEncoding.EncodeToString([]byte(upstream)) + "\n"
+	if siteFile != "" {
+		input += "site " + base64.StdEncoding.EncodeToString([]byte(siteFile)) + "\n"
+	}
+	_, err := n.host.Privileged(ctx, helper.NginxApply, []string{site.Root, site.Name}, []byte(input))
+	return err
 }
 
 // EnableTLS runs certbot for the domain and its aliases, then applies the HTTPS site file.
@@ -212,28 +224,25 @@ func (n *Nginx) EnableTLS(ctx context.Context, site Site, email string) error {
 }
 
 // RemoveSite deletes the site's nginx files and reloads nginx.
-func (n *Nginx) RemoveSite(ctx context.Context, name string) error {
-	cmd := fmt.Sprintf("rm -f %s %s %s && nginx -t && systemctl reload nginx",
-		quote(siteEnabledPath(name)), quote(siteAvailablePath(name)), quote(upstreamPath(name)))
-	if _, err := n.host.RunSudo(ctx, cmd); err != nil {
-		return fmt.Errorf("remove nginx configuration for %s: %w", name, err)
+func (n *Nginx) RemoveSite(ctx context.Context, site Site) error {
+	if _, err := n.host.Privileged(ctx, helper.NginxRemove, []string{site.Root, site.Name}, nil); err != nil {
+		return fmt.Errorf("remove nginx configuration for %s: %w", site.Domain, err)
 	}
 	return nil
 }
 
-// DeleteCertificate deletes the certificate lineage named after domain, if present.
-func (n *Nginx) DeleteCertificate(ctx context.Context, domain string) error {
-	cmd := fmt.Sprintf("if [ -e %s ]; then certbot delete --non-interactive --cert-name %s; fi",
-		quote(certPath(domain)), quote(domain))
-	if _, err := n.host.RunSudo(ctx, cmd); err != nil {
-		return fmt.Errorf("delete the certificate for %s: %w", domain, err)
+// DeleteCertificate deletes the certificate lineage named after the site's domain, if present.
+func (n *Nginx) DeleteCertificate(ctx context.Context, site Site) error {
+	if _, err := n.host.Privileged(ctx, helper.CertDelete, []string{site.Root, site.Name}, nil); err != nil {
+		return fmt.Errorf("delete the certificate for %s: %w", site.Domain, err)
 	}
 	return nil
 }
 
 // Status reports nginx's state, whether any of the site's files exist, and the certificate expiry.
-func (n *Nginx) Status(ctx context.Context, domain, name string) (Status, error) {
+func (n *Nginx) Status(ctx context.Context, site Site) (Status, error) {
 	var st Status
+	name := site.Name
 	if out, err := n.host.Run(ctx, "systemctl is-active nginx 2>/dev/null || true"); err == nil {
 		st.ServiceActive = strings.TrimSpace(out) == "active"
 	}
@@ -246,9 +255,9 @@ func (n *Nginx) Status(ctx context.Context, domain, name string) (Status, error)
 	}
 	st.SiteConfigured = strings.TrimSpace(out) == "present"
 
-	// Certificates are readable by root only.
-	cert := fmt.Sprintf("if [ -f %[1]s ]; then openssl x509 -enddate -noout -in %[1]s; fi", quote(certPath(domain)))
-	if out, err := n.host.RunSudo(ctx, cert); err == nil && strings.TrimSpace(out) != "" {
+	// Certificates are readable by root only. Before `init` there is no site for the
+	// helper to read, and so no certificate.
+	if out, err := n.host.Privileged(ctx, helper.CertInfo, []string{site.Root, name}, nil); err == nil && strings.TrimSpace(out) != "" {
 		st.CertExists = true
 		if expiry, err := parseOpenSSLEndDate(out); err == nil {
 			st.CertExpiresAt = expiry
@@ -267,51 +276,6 @@ func parseOpenSSLEndDate(line string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("unrecognized openssl end date %q", line)
 }
 
-type install struct {
-	name    string // file name in the staging directory
-	target  string
-	content string
-}
-
-// apply uploads files to the staging directory over stdin, then installs them as root in
-// one script: back up the current files, install the new ones, optionally enable the site,
-// run `nginx -t` (restoring the backups if it fails), and reload.
-func (n *Nginx) apply(ctx context.Context, site Site, files []install, enable bool) error {
-	if site.StagingDir == "" {
-		return errors.New("no staging directory configured")
-	}
-	for _, f := range files {
-		if err := n.host.WriteFile(ctx, path.Join(site.StagingDir, f.name), []byte(f.content), 0o644); err != nil {
-			return err
-		}
-	}
-	_, err := n.host.RunSudo(ctx, applyScript(site, files, enable))
-	return err
-}
-
-func applyScript(site Site, files []install, enable bool) string {
-	steps := []string{"set -e"}
-	var restore, cleanup []string
-	for _, f := range files {
-		target, backup, staged := quote(f.target), quote(f.target+".local-deploy.bak"), quote(path.Join(site.StagingDir, f.name))
-		steps = append(steps,
-			fmt.Sprintf("if [ -f %s ]; then cp -p %s %s; else rm -f %s; fi", target, target, backup, backup),
-			fmt.Sprintf("install -m 0644 -o root -g root %s %s", staged, target),
-		)
-		restore = append(restore, fmt.Sprintf("if [ -f %s ]; then mv -f %s %s; else rm -f %s; fi", backup, backup, target, target))
-		cleanup = append(cleanup, "rm -f "+backup+" "+staged)
-	}
-	if enable {
-		steps = append(steps, fmt.Sprintf("ln -sfn %s %s", quote(siteAvailablePath(site.Name)), quote(siteEnabledPath(site.Name))))
-	}
-	steps = append(steps,
-		fmt.Sprintf("if ! nginx -t; then %s; exit 1; fi", strings.Join(restore, "; ")),
-		"systemctl reload nginx",
-	)
-	return strings.Join(append(steps, cleanup...), " && ")
-}
-
 func upstreamPath(name string) string      { return "/etc/nginx/conf.d/" + name + "-upstream.conf" }
 func siteAvailablePath(name string) string { return "/etc/nginx/sites-available/" + name + ".conf" }
 func siteEnabledPath(name string) string   { return "/etc/nginx/sites-enabled/" + name + ".conf" }
-func certPath(domain string) string        { return "/etc/letsencrypt/live/" + domain + "/fullchain.pem" }

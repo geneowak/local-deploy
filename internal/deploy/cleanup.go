@@ -52,7 +52,7 @@ func Cleanup(ctx context.Context, d Deps, s Site, opts CleanupOptions) error {
 	}
 
 	con.Stepf("Deleting the certificates for %s", cfg.Domain)
-	if err := d.Proxy.DeleteCertificate(ctx, cfg.Domain); err != nil {
+	if err := d.Proxy.DeleteCertificate(ctx, s.proxySite(0, false)); err != nil {
 		return err
 	}
 
@@ -96,7 +96,7 @@ func checkDestroyed(ctx context.Context, d Deps, s Site) error {
 	if images := appImages(ctx, h, cfg); len(images) > 0 {
 		return blocked("%d image(s) still exist: %s", len(images), strings.Join(images, ", "))
 	}
-	proxyStatus, err := d.Proxy.Status(ctx, cfg.Domain, cfg.SanitizedDomain)
+	proxyStatus, err := d.Proxy.Status(ctx, s.proxySite(0, false))
 	if err != nil {
 		return err
 	}

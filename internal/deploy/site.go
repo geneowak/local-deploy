@@ -16,12 +16,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/geneowak/local-deploy/internal/config"
 	"github.com/geneowak/local-deploy/internal/docker"
 	"github.com/geneowak/local-deploy/internal/driver"
+	"github.com/geneowak/local-deploy/internal/helper"
 	"github.com/geneowak/local-deploy/internal/proxy"
 	"github.com/geneowak/local-deploy/internal/ui"
 )
@@ -29,7 +31,13 @@ import (
 // Host runs commands on the deployment host. The cli package adapts *remote.Client to it.
 type Host interface {
 	Run(ctx context.Context, command string) (string, error)
+	// RunSudo runs a command with full root. Only init, ssl and cleanup use it; everything
+	// else goes through Privileged.
 	RunSudo(ctx context.Context, command string) (string, error)
+	// Privileged runs one of the helper's validated actions as root (see internal/helper).
+	Privileged(ctx context.Context, action string, args []string, stdin []byte) (string, error)
+	// PrivilegeMode reports how Privileged elevates: "helper", "sudo-nopasswd" or "sudo".
+	PrivilegeMode(ctx context.Context) (string, error)
 	RunStreaming(ctx context.Context, command string, stdin io.Reader, stdout, stderr io.Writer) error
 	// ReadFile fails with an error matching fs.ErrNotExist when the file does not exist.
 	ReadFile(ctx context.Context, name string) ([]byte, error)
@@ -111,7 +119,7 @@ func (s Site) proxySite(port int, tls bool) proxy.Site {
 		ClientMaxBodySize: cfg.ClientMaxBodySize,
 		TLS:               tls,
 		Templates:         s.Templates,
-		StagingDir:        path.Join(s.dir(), ".nginx-staging"),
+		Root:              cfg.DeployPath,
 	}
 }
 
@@ -181,30 +189,24 @@ func hostPaths(d *driver.Driver, bindSources []string) []driver.Path {
 	return paths
 }
 
-// preparePaths creates paths under the site directory and gives each one, not its
-// contents, to the container user (H-04). Parent directories that do not exist yet are
-// created owned by root; drivers list the directories the container writes into.
+// preparePaths creates paths under the site's data/ with the helper's prepare-path action,
+// which gives each one, not its contents, to the container user (H-04) and refuses
+// symlinks. Parent directories that do not exist yet are created owned by root; drivers
+// list the directories the container writes into.
 func preparePaths(ctx context.Context, h Host, cfg *config.Config, paths []driver.Path) error {
-	if len(paths) == 0 {
-		return nil
-	}
-	siteDir := cfg.AppDeployDir()
-	var steps []string
 	for _, p := range paths {
 		if err := p.Validate(); err != nil {
 			return err
 		}
-		target := quote(path.Join(siteDir, p.Rel))
+		kind := "dir"
 		if p.Kind == driver.File {
-			steps = append(steps, fmt.Sprintf("mkdir -p %s && touch %s", quote(path.Join(siteDir, path.Dir(p.Rel))), target))
-		} else {
-			steps = append(steps, "mkdir -p "+target)
+			kind = "file"
 		}
-		// -h: never follow a symlink planted in data/ to chown something else.
-		steps = append(steps, fmt.Sprintf("chown -h %d:%d %s && chmod %04o %s", cfg.ContainerUID, cfg.ContainerGID, target, p.Mode, target))
-	}
-	if _, err := h.RunSudo(ctx, "set -e; "+strings.Join(steps, "; ")); err != nil {
-		return fmt.Errorf("prepare data paths: %w", err)
+		args := []string{cfg.DeployPath, cfg.SanitizedDomain, p.Rel, kind,
+			strconv.Itoa(cfg.ContainerUID), strconv.Itoa(cfg.ContainerGID), fmt.Sprintf("%04o", p.Mode)}
+		if _, err := h.Privileged(ctx, helper.PreparePath, args, nil); err != nil {
+			return fmt.Errorf("prepare %s: %w", p.Rel, err)
+		}
 	}
 	return nil
 }

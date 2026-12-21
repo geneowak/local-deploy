@@ -19,8 +19,9 @@ and what a deploy does step by step.
 | `internal/driver/drivertest` | The conformance suite every driver passes. |
 | `internal/drivers` | `Builtin`, the list of compiled-in drivers, and one package per driver. |
 | `internal/compose` | Validates the project's `docker-compose.deploy.yml` and turns it into the server-side file with `app-blue` and `app-green`. Bytes in, bytes out. |
-| `internal/proxy` | The `Proxy` seam and its nginx implementation: renders templates, writes the site files, switches the upstream, runs Certbot. |
-| `internal/remote` | The SSH client: key and agent auth, host-key checking, sudo over stdin, file read/write, the site lock, the host platform. |
+| `internal/proxy` | The `Proxy` seam and its nginx implementation: renders templates, hands the site files to the helper, switches the upstream, runs Certbot. |
+| `internal/remote` | The SSH client: key and agent auth, host-key checking, sudo over stdin, the privileged helper's transport (`Privileged`), file read/write, the site lock, the host platform. |
+| `internal/helper` | `helper.sh`, the embedded shell script that performs every root action of a deploy (nginx files, `data/` paths, certificate info), with its argument validation. |
 | `internal/docker` | The local Docker CLI: daemon check, build, image export, and the build-context guard that keeps env files out of images. |
 | `internal/setup` | Writes a driver's scaffold into a project and adds the `.gitignore` rules for env files. |
 | `internal/ui` | The terminal: progress output, prompts, transfer progress, errors with hints. Everything goes to stderr, so stdout carries only command output (`status --json`, `logs`). |
@@ -30,12 +31,13 @@ and what a deploy does step by step.
 `architecture_test.go` enforces these rules on every `go test ./...` run:
 
 ```text
-cli ─► deploy ─► {compose, proxy, docker, driver, config, ui}
+cli ─► deploy ─► {compose, proxy, docker, driver, config, helper, ui}
 cli ─► {remote, setup}            (only cli connects; deploy sees a Host interface)
 setup ─► {config, driver, ui}
+remote, proxy ─► helper           (the script and its action names)
 drivers/<x> ─► driver             (a driver imports nothing else from internal/)
 driver ─► standard library only
-remote, docker, compose, proxy, config, ui ─► no other internal package
+helper, docker, compose, config, ui ─► no other internal package
 ```
 
 Each rule keeps a package simple to read and test alone. `deploy` runs against fakes in its tests
@@ -99,6 +101,32 @@ command to retry each failed step. The tests in `internal/deploy` check this wit
 nginx files live in `/etc/nginx/conf.d/<site>-upstream.conf` and `/etc/nginx/sites-available/<site>.conf`,
 linked from `sites-enabled/`.
 Certificates are Certbot's, in `/etc/letsencrypt/live/<domain>/`.
+
+Host-wide, `init` installs:
+
+```text
+/etc/nginx/conf.d/00-local-deploy.conf          WebSocket map and catch-all default servers (444)
+/etc/nginx/local-deploy/default.{crt,key}       self-signed certificate of the HTTPS catch-all
+/etc/local-deploy/deploy-paths                  the DEPLOY_PATHs the helper acts on (root-owned)
+/usr/local/libexec/local-deploy/helper          the helper (helper mode), root:root 0755
+/etc/sudoers.d/local-deploy-<user>              <user> ALL=(root) NOPASSWD: <the helper>
+```
+
+## Root actions
+
+Commands reach root in two ways. `RunSudo` runs any command with full sudo; only `init`, `ssl` and
+`cleanup` use it. Everything else calls `Host.Privileged(action, args, stdin)`, which runs one action
+of `internal/helper/helper.sh`:
+
+- in `helper` mode, as the installed file through `sudo -n`, allowed by its sudoers rule;
+- in `sudo` mode, as `sudo -S -k sh -c '<script>' helper <action> <args>`. The password is the first
+  line on stdin and any payload follows; `-k` makes sudo read the password line even when it has
+  cached credentials, so the password never reaches the script.
+
+Both modes run the same script, so its validation applies to both. `nginx-apply` reads the files as
+base64 lines on stdin into a root-owned temporary directory; nothing is staged where the deploy
+user could change it. `internal/helper` tests the script under `sh` and `dash` with stub commands,
+and `-tags=nginx` runs it as root against a real nginx.
 
 ## Where to change things
 

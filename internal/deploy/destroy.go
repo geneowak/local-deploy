@@ -60,7 +60,7 @@ func Destroy(ctx context.Context, d Deps, s Site, opts DestroyOptions) error {
 	}
 
 	con.Stepf("Removing the nginx site")
-	if err := d.Proxy.RemoveSite(ctx, cfg.SanitizedDomain); err != nil {
+	if err := d.Proxy.RemoveSite(ctx, s.proxySite(0, false)); err != nil {
 		return err
 	}
 

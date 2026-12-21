@@ -24,9 +24,10 @@ and switches nginx to it once it is healthy.
 10. [The compose file](#the-compose-file)
 11. [Custom nginx templates](#custom-nginx-templates)
 12. [Several sites on one server](#several-sites-on-one-server)
-13. [Rollback, destroy and cleanup](#rollback-destroy-and-cleanup)
-14. [Deploying from CI](#deploying-from-ci)
-15. [Contributing](#contributing)
+13. [Root access on the server](#root-access-on-the-server)
+14. [Rollback, destroy and cleanup](#rollback-destroy-and-cleanup)
+15. [Deploying from CI](#deploying-from-ci)
+16. [Contributing](#contributing)
 
 ## Why
 
@@ -102,8 +103,9 @@ has the details.
 **The server:**
 
 - Ubuntu 22.04 or 24.04 LTS, `x86_64` or `arm64`. Debian 12 should work but is not tested yet.
-- A user with `sudo` (`DEPLOY_USER`). Passwordless sudo, or `local-deploy` asks for the password once
-  and sends it over stdin.
+- A user with `sudo` (`DEPLOY_USER`), for `init`. Passwordless sudo, or `local-deploy` asks for the
+  password once and sends it over stdin. Deploys afterwards need no password: see
+  [Root access on the server](#root-access-on-the-server).
 - Nothing else: `local-deploy init` installs Docker, the Compose plugin, nginx, Certbot and UFW.
 
 ## Install
@@ -191,7 +193,7 @@ local-deploy <command> [-e <env>] [flags]
 | :--- | :--- |
 | `drivers` | List the app drivers. |
 | `setup <app>` | Add the driver's scaffold to the project. `--with-nginx` also copies the nginx templates to `.deploy/nginx/`; `--force` replaces existing files. |
-| `init` | Prepare the server: Docker, nginx, Certbot, UFW (`--ufw=false` to skip), the site directory and its ports. Safe to re-run; re-running it is also how a site switches to another driver. |
+| `init` | Prepare the server: Docker, nginx, Certbot, UFW (`--ufw=false` to skip), the privileged helper (`--no-helper` to skip), the site directory and its ports. Safe to re-run; re-running it is also how a site switches to another driver. |
 | `check` | Validate the project and check the server, changing nothing. |
 | `deploy` | Build, ship and switch traffic to a new release. Needs a prior `init`. `--setup-ssl` gets a certificate afterwards. |
 | `status` | Show the live release, slot health, containers and certificate. `--json` for scripts. |
@@ -251,6 +253,7 @@ Keep one gitignored file per environment in the project root:
 | `DEPLOY_SSH_KNOWN_HOSTS_FILE` | — | File with pinned `known_hosts` line(s) ¹ |
 | `DEPLOY_SUDO_PASSWORD` | passwordless sudo, else prompt when interactive | Sudo password of `DEPLOY_USER`; sent over stdin only ¹ ² |
 | `DEPLOY_SUDO_PASSWORD_FILE` | — | File containing the sudo password ¹ |
+| `DEPLOY_PRIVILEGE` | `auto` | How deploys run their few root actions: `helper` (the helper `init` installs, no password), `sudo` (with `DEPLOY_SUDO_PASSWORD` or passwordless sudo), or `auto`: the helper when installed |
 | `DEPLOY_PLATFORM` | `auto` | Image platform; `auto` matches the server's `uname -m`. Multi-platform lists are rejected |
 | `DEPLOY_DOCKERFILE` | `Dockerfile` | Dockerfile path, relative to the project |
 | `DEPLOY_COMPOSE_FILE` | `docker-compose.deploy.yml` | Compose file path, relative to the project |
@@ -419,6 +422,32 @@ site directories and locks need no root. One deploy user per server is supported
 Requests for names no site serves, such as the server's bare IP address, get no response (nginx `444`)
 instead of another site's pages.
 
+## Root access on the server
+
+`init`, `ssl` and `cleanup` need full root through `sudo`: they install packages, run Certbot and
+delete files the containers own. Everything else runs as `DEPLOY_USER`, except a few small actions:
+installing a site's nginx files, reloading nginx, preparing its `data/` paths and reading or deleting its
+certificate. A helper script embedded in `local-deploy` performs these and validates every argument: it
+acts only on sites under a `DEPLOY_PATH` that `init` registered in `/etc/local-deploy/deploy-paths`,
+and refuses symlinks in `data/`.
+
+`DEPLOY_PRIVILEGE` selects how the helper runs:
+
+| Mode | How | Needs |
+| :--- | :--- | :--- |
+| `helper` | `init` installs it as `/usr/local/libexec/local-deploy/helper`, with a sudoers rule (checked with `visudo`) that lets `DEPLOY_USER` run that file, and nothing else, without a password | nothing at deploy time: no sudo password stored anywhere |
+| `sudo` | the same script, passed to `sudo sh -c` | passwordless sudo, or `DEPLOY_SUDO_PASSWORD`, or a terminal to type it |
+| `auto` (default) | `helper` when the installed helper matches this version, otherwise `sudo` | |
+
+`init --no-helper`, or `DEPLOY_PRIVILEGE=sudo`, skips installing the helper. Re-running `init` after
+upgrading `local-deploy` upgrades the helper; in `helper` mode, an outdated helper is an error that
+says so. `check` and `status` show the mode in use. To remove the helper:
+`sudo rm /usr/local/libexec/local-deploy/helper /etc/sudoers.d/local-deploy-<user>`.
+
+Neither mode is a sandbox: `DEPLOY_USER` is in the `docker` group, which is root-equivalent on the
+host. The helper keeps a root password out of your env files and CI secrets, and limits mistakes to
+one site's files.
+
 ## Rollback, destroy and cleanup
 
 ### Rollback
@@ -449,7 +478,10 @@ Local deploys are the main use, but `deploy` also runs from CI:
 - Store the whole env file as a CI secret, write it to a temporary file **outside** the checkout, and
   pass it with `--config`.
 - Pass credentials as environment variables rather than inside that file: `DEPLOY_SSH_KEY` (PEM or
-  base64-encoded PEM), and `DEPLOY_SUDO_PASSWORD` if sudo needs one. A key set in both places is an error.
+  base64-encoded PEM). A key set in both places is an error.
+- Run `init` locally first. It installs the [helper](#root-access-on-the-server), so CI deploys need
+  no sudo password. With `DEPLOY_PRIVILEGE=sudo`, pass `DEPLOY_SUDO_PASSWORD` too, unless sudo is
+  passwordless.
 - Pin the server's host key with `DEPLOY_SSH_KNOWN_HOSTS` (a `known_hosts` line copied from a machine
   that already trusts the server). Never generate it with `ssh-keyscan` in the pipeline: that trusts
   whichever host answers.

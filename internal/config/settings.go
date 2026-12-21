@@ -86,6 +86,8 @@ var settings = []setting{
 		}},
 
 	// Build and transfer.
+	{Key: "DEPLOY_PRIVILEGE", Default: "auto", Doc: "How deploys run their few root actions: `helper` (the helper `init` installs, no password), `sudo` (with `DEPLOY_SUDO_PASSWORD` or passwordless sudo), or `auto`: the helper when installed",
+		set: oneOf([]string{"auto", "helper", "sudo"}, func(c *Config, v string) { c.Privilege = v })},
 	{Key: "DEPLOY_PLATFORM", Default: "auto", Doc: "Image platform; `auto` matches the server's `uname -m`. Multi-platform lists are rejected",
 		set: func(c *Config, v string) error { c.Platform = v; return ValidatePlatform(v) }},
 	{Key: "DEPLOY_DOCKERFILE", Default: "Dockerfile", Doc: "Dockerfile path, relative to the project",

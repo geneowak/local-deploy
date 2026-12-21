@@ -92,7 +92,7 @@ What each field means:
 | `Rollback` | `RollbackAllowed` for stateless apps; `RollbackGuarded` when releases may migrate a database (users opt in with `DEPLOY_DISABLE_ROLLBACK=false` and `--force`); `RollbackForbidden` when going back is never safe. `Reason` is required unless allowed, and is shown when a rollback is blocked. |
 | `BuildArgPrefixes` | Env keys starting with these become `--build-arg`s, for example `VITE_`. Each such key needs an `ARG` in the Dockerfile, or the deploy stops. Build args end up in the image, so never use a prefix that could hold secrets. |
 | `RequiredEnv` | Runtime keys that must be set and non-empty. |
-| `Paths` | Files and directories created under the site's `data/` before the app starts, owned by the container user. Ownership is not recursive: list each directory the app writes into. |
+| `Paths` | Files and directories created under the site's `data/` before the app starts, owned by the container user. The privileged helper creates them one component at a time and refuses symlinks. Ownership is not recursive: list each directory the app writes into. |
 | `Templates` | The three nginx templates. Users can override any of them in `.deploy/nginx/`. |
 | `Scaffold` | The files `setup` writes into a project. |
 | `Hooks` | Optional functions, below. |

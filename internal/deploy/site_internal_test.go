@@ -13,14 +13,14 @@ import (
 	"github.com/geneowak/local-deploy/internal/driver"
 )
 
-// sudoRecorder records RunSudo; any other Host method panics.
-type sudoRecorder struct {
+// privRecorder records Privileged; any other Host method panics.
+type privRecorder struct {
 	Host
-	sudo []string
+	calls []string
 }
 
-func (r *sudoRecorder) RunSudo(_ context.Context, cmd string) (string, error) {
-	r.sudo = append(r.sudo, cmd)
+func (r *privRecorder) Privileged(_ context.Context, action string, args []string, _ []byte) (string, error) {
+	r.calls = append(r.calls, action+" "+strings.Join(args, " "))
 	return "", nil
 }
 
@@ -46,7 +46,7 @@ func TestHostPaths_AddsSQLiteBindMounts(t *testing.T) {
 }
 
 func TestPreparePaths_NeverRecursive(t *testing.T) {
-	rec := &sudoRecorder{}
+	rec := &privRecorder{}
 	cfg := &config.Config{DeployPath: "/opt/deployments", SanitizedDomain: "example_com", ContainerUID: 1337, ContainerGID: 1000}
 	paths := []driver.Path{
 		{Rel: "data/storage/logs", Kind: driver.Dir, Mode: 0o775},
@@ -55,27 +55,22 @@ func TestPreparePaths_NeverRecursive(t *testing.T) {
 	if err := preparePaths(t.Context(), rec, cfg, paths); err != nil {
 		t.Fatal(err)
 	}
-	script := strings.Join(rec.sudo, "\n")
-	for _, want := range []string{
-		"mkdir -p '/opt/deployments/example_com/data/storage/logs'",
-		"chown -h 1337:1000 '/opt/deployments/example_com/data/storage/logs' && chmod 0775",
-		"mkdir -p '/opt/deployments/example_com/data/db' && touch '/opt/deployments/example_com/data/db/app.sqlite'",
-		"chmod 0664 '/opt/deployments/example_com/data/db/app.sqlite'",
-	} {
-		if !strings.Contains(script, want) {
-			t.Errorf("script lacks %q:\n%s", want, script)
-		}
+	// The helper's prepare-path walks each path, refuses symlinks and chowns only the
+	// path itself (H-04; see internal/helper).
+	want := []string{
+		"prepare-path /opt/deployments example_com data/storage/logs dir 1337 1000 0775",
+		"prepare-path /opt/deployments example_com data/db/app.sqlite file 1337 1000 0664",
 	}
-	if strings.Contains(script, "-R") {
-		t.Fatalf("ownership must never be recursive (H-04):\n%s", script)
+	if strings.Join(rec.calls, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("helper calls:\n%s", strings.Join(rec.calls, "\n"))
 	}
 
 	if err := preparePaths(t.Context(), rec, cfg, []driver.Path{{Rel: "data/../../etc", Mode: 0o755}}); err == nil {
 		t.Fatal("an escaping path was accepted")
 	}
-	rec.sudo = nil
-	if err := preparePaths(t.Context(), rec, cfg, nil); err != nil || rec.sudo != nil {
-		t.Fatalf("no paths should run nothing: %v %v", err, rec.sudo)
+	rec.calls = nil
+	if err := preparePaths(t.Context(), rec, cfg, nil); err != nil || rec.calls != nil {
+		t.Fatalf("no paths should run nothing: %v %v", err, rec.calls)
 	}
 }
 

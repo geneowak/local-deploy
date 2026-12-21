@@ -11,6 +11,7 @@ import (
 	"github.com/geneowak/local-deploy/internal/compose"
 	"github.com/geneowak/local-deploy/internal/config"
 	"github.com/geneowak/local-deploy/internal/docker"
+	"github.com/geneowak/local-deploy/internal/helper"
 	"github.com/geneowak/local-deploy/internal/proxy"
 	"github.com/geneowak/local-deploy/internal/ui"
 )
@@ -117,10 +118,14 @@ func Check(ctx context.Context, d Deps, s Site, opts CheckOptions) error {
 	if err != nil {
 		return err
 	}
-	if _, err := d.Host.RunSudo(ctx, "true"); err != nil {
-		return fmt.Errorf("sudo: %w", err)
+	mode, err := d.Host.PrivilegeMode(ctx)
+	if err != nil {
+		return err
 	}
-	con.Successf("SSH and sudo work (build platform %s)", platform)
+	if _, err := d.Host.Privileged(ctx, helper.Version, nil, nil); err != nil {
+		return fmt.Errorf("privileged actions (%s): %w", mode, err)
+	}
+	con.Successf("SSH and privileged actions work (%s; build platform %s)", mode, platform)
 
 	con.Stepf("Checking Docker, Docker Compose and nginx on the host")
 	// `docker info` needs the daemon and access to it (the docker group), which deploys
@@ -135,7 +140,7 @@ func Check(ctx context.Context, d Deps, s Site, opts CheckOptions) error {
 		return ui.WithHint(fmt.Errorf("docker compose is not available on the host: %w", err), "run `local-deploy init` first")
 	}
 	con.Infof("%s", strings.TrimSpace(out))
-	st, err := d.Proxy.Status(ctx, cfg.Domain, cfg.SanitizedDomain)
+	st, err := d.Proxy.Status(ctx, s.proxySite(0, false))
 	if err != nil {
 		return err
 	}

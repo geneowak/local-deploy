@@ -30,6 +30,7 @@ type SlotHealth struct {
 // StatusReport is the output of Status; `status --json` prints it as JSON.
 type StatusReport struct {
 	Initialized bool              `json:"initialized"`
+	Privilege   string            `json:"privilege"` // helper, sudo-nopasswd, sudo or unavailable
 	State       *State            `json:"state,omitempty"`
 	Proxy       proxy.Status      `json:"proxy"`
 	Blue        SlotHealth        `json:"blue"`
@@ -51,12 +52,17 @@ func Status(ctx context.Context, d Deps, s Site) (*StatusReport, error) {
 			return nil, err
 		}
 	}
-	proxyStatus, err := d.Proxy.Status(ctx, cfg.Domain, cfg.SanitizedDomain)
+	proxyStatus, err := d.Proxy.Status(ctx, s.proxySite(0, false))
 	if err != nil {
 		return nil, err
 	}
+	privilege, err := h.PrivilegeMode(ctx)
+	if err != nil { // DEPLOY_PRIVILEGE=helper without the helper; status still reports the rest
+		privilege = "unavailable"
+	}
 	r := &StatusReport{
 		Initialized: st != nil,
+		Privilege:   privilege,
 		State:       st,
 		Proxy:       proxyStatus,
 		Blue:        SlotHealth{Slot: Blue},
@@ -105,7 +111,7 @@ func containers(ctx context.Context, h Host, siteDir string) []ContainerStatus {
 // Text formats the report for a terminal.
 func (r *StatusReport) Text() string {
 	if r.State == nil {
-		return fmt.Sprintf("Status:      not initialized (run `local-deploy init`)\nnginx:       running=%v", r.Proxy.ServiceActive)
+		return fmt.Sprintf("Status:      not initialized (run `local-deploy init`)\nnginx:       running=%v\nPrivileges:  %s", r.Proxy.ServiceActive, r.Privilege)
 	}
 	st := r.State
 	tls := "off (HTTP only)"
@@ -123,6 +129,7 @@ func (r *StatusReport) Text() string {
 	fmt.Fprintf(&b, "Ports:       blue=%d (healthy=%v), green=%d (healthy=%v)\n", r.Blue.Port, r.Blue.Healthy, r.Green.Port, r.Green.Healthy)
 	fmt.Fprintf(&b, "nginx:       running=%v, site=%v\n", r.Proxy.ServiceActive, r.Proxy.SiteConfigured)
 	fmt.Fprintf(&b, "HTTPS:       %s\n", tls)
+	fmt.Fprintf(&b, "Privileges:  %s\n", r.Privilege)
 	fmt.Fprintf(&b, "Images kept: %d", len(r.Images))
 	return b.String()
 }

@@ -27,7 +27,11 @@ type sudoManager struct {
 	secret   []byte
 }
 
-func (s *sudoManager) run(ctx context.Context, command string) (string, error) {
+// run runs argv (a shell command line, such as "sh -c '...'") as root, with payload on
+// its stdin. With a password, stdin carries the password line first. -k makes sudo read
+// that line even when it has cached credentials, so the password never reaches the
+// command's stdin.
+func (s *sudoManager) run(ctx context.Context, argv string, payload []byte) (string, error) {
 	s.mu.Lock()
 	if err := s.ensureReady(ctx); err != nil {
 		s.mu.Unlock()
@@ -38,19 +42,32 @@ func (s *sudoManager) run(ctx context.Context, command string) (string, error) {
 	s.mu.Unlock()
 	defer clear(secret)
 
-	wrapped := "sh -c " + Quote(command)
+	var stdin *bytes.Buffer
+	command := "sudo -n -- " + argv
 	if nopasswd {
-		return s.host.Run(ctx, "sudo -n -- "+wrapped)
+		stdin = bytes.NewBuffer(payload)
+	} else {
+		command = "sudo -S -k -p '' -- " + argv
+		stdin = bytes.NewBuffer(append(append(secret, '\n'), payload...))
 	}
-
-	stdin := bytes.NewBuffer(append(secret, '\n'))
 	var stdout, stderr bytes.Buffer
-	err := s.host.RunStreaming(ctx, "sudo -S -p '' -- "+wrapped, stdin, &stdout, &stderr)
+	err := s.host.RunStreaming(ctx, command, stdin, &stdout, &stderr)
 	clear(stdin.Bytes())
 	if err != nil {
 		return stdout.String(), fmt.Errorf("sudo: %w", commandError(err, stdout.String(), stderr.String()))
 	}
 	return stdout.String(), nil
+}
+
+// passwordless reports whether sudo works without a password, without asking for one.
+func (s *sudoManager) passwordless(ctx context.Context) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ready {
+		return s.nopasswd
+	}
+	_, err := s.host.Run(ctx, "sudo -n true")
+	return err == nil
 }
 
 func (s *sudoManager) ensureReady(ctx context.Context) error {

@@ -42,12 +42,20 @@ type Options struct {
 	// SudoPassword supplies the sudo password when passwordless sudo is not configured.
 	// It is called at most once per Client. Nil means "no password available".
 	SudoPassword func() (string, error)
+
+	// Privilege selects how Privileged runs helper actions: PrivilegeAuto (the default),
+	// PrivilegeHelper or PrivilegeSudo.
+	Privilege string
 }
 
 // Client is an SSH connection to the deployment host. It is safe for concurrent use.
 type Client struct {
 	opts Options
 	sudo *sudoManager
+
+	privMu  sync.Mutex
+	helper  bool // Privileged uses the installed helper
+	privSet bool // helper has been decided
 
 	mu        sync.RWMutex
 	conn      *ssh.Client
@@ -64,6 +72,13 @@ func Dial(ctx context.Context, opts Options) (*Client, error) {
 	}
 	if opts.HostKeys == nil {
 		return nil, errors.New("remote: HostKeys is required")
+	}
+	switch opts.Privilege {
+	case "":
+		opts.Privilege = PrivilegeAuto
+	case PrivilegeAuto, PrivilegeHelper, PrivilegeSudo:
+	default:
+		return nil, fmt.Errorf("remote: unknown privilege mode %q", opts.Privilege)
 	}
 	c := &Client{opts: opts}
 	c.sudo = &sudoManager{host: c, password: opts.SudoPassword}
@@ -114,6 +129,10 @@ func (c *Client) Reconnect(ctx context.Context) error {
 	oldConn, oldAgent := c.conn, c.agentConn
 	c.conn, c.agentConn = conn, agentConn
 	c.mu.Unlock()
+	// `init` installs the helper and then reconnects: decide the mode again.
+	c.privMu.Lock()
+	c.privSet = false
+	c.privMu.Unlock()
 
 	if oldConn != nil {
 		_ = oldConn.Close()
@@ -219,7 +238,7 @@ func (c *Client) RunStreaming(ctx context.Context, command string, stdin io.Read
 // RunSudo executes command as root. It uses passwordless sudo when available and otherwise
 // the password from Options.SudoPassword, which is sent over stdin and never placed in argv.
 func (c *Client) RunSudo(ctx context.Context, command string) (string, error) {
-	return c.sudo.run(ctx, command)
+	return c.sudo.run(ctx, "sh -c "+Quote(command), nil)
 }
 
 // DialTCP opens a TCP connection from the remote host to addr, for example "127.0.0.1:8080".
