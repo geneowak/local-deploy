@@ -538,6 +538,9 @@ Neither mode is a sandbox: `DEPLOY_USER` is in the `docker` group, which is root
 host. The helper keeps a root password out of your env files and CI secrets, and limits mistakes to
 one site's files.
 
+[docs/server-layout.md](docs/server-layout.md) lists every file `local-deploy` puts on the server,
+its owner, and the command that writes it.
+
 ## Which release is live
 
 Every deploy records where it came from, so you can tell which commit and which pipeline shipped what:
