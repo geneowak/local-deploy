@@ -63,7 +63,7 @@ Your machine                                      Server (over SSH)
 read .env.deploy.<env>, validate the project
 lock the site ──────────────────────────────────► .deploy.lock held until the command ends
 docker build for the server's platform
-send the image ─────────────────────────────────► docker load <site>-app:<time>
+send the image ─────────────────────────────────► docker load <site>-app:<time>-<commit>
 merge the app env ──────────────────────────────► shared/.env.next (0600), server-only keys kept
                                                   docker-compose.yml.next
                                                   start backing services that are not running
@@ -134,7 +134,8 @@ cosign verify-blob --bundle checksums.txt.sigstore.json checksums.txt \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
-Or install with Go (1.27 or later; an older `go` fetches it), or build from source:
+Or install with Go (any Go from 1.21 downloads the 1.27 toolchain the module needs), or build from
+source:
 
 ```sh
 go install github.com/geneowak/local-deploy@latest
@@ -308,12 +309,12 @@ Keep one gitignored file per environment in the project root:
 | `DEPLOY_ENV_UNSET` | — | Comma-separated app env keys that deploys delete from the server's `shared/.env`, for example a retired secret |
 | `DEPLOY_BUILD_ARGS` | — | Comma-separated env keys passed as `--build-arg`, on top of the driver's prefixes |
 | `DEPLOY_TRANSFER_MODE` | `stream` | `stream` pipes the image over SSH; `file` uploads a resumable archive (for flaky links) |
-| `DEPLOY_PATH` | `/opt/deployments` | Base directory on the server; each site lives in `<path>/<domain>` |
+| `DEPLOY_PATH` | `/opt/deployments` | Base directory on the server; each site lives in `<path>/<site>`, the domain with dots as `_` (`example_com`) |
 | `DEPLOY_WEBSERVER` | `nginx` | Reverse proxy on the server (only `nginx` today) |
 | `DEPLOY_NGINX_TEMPLATE_DIR` | `.deploy/nginx` | Project directory whose `*.conf.tmpl` files override the driver's nginx templates |
 | `DEPLOY_CLIENT_MAX_BODY_SIZE` | driver | nginx `client_max_body_size`, e.g. `50m` |
 | `DEPLOY_SSL_EMAIL` | — | Let's Encrypt account email, for notices about the account; without one, Certbot registers without an email |
-| `DEPLOY_UFW` | `true` | Let `init` open ports 22/80/443 with UFW; `false` when a cloud firewall is used |
+| `DEPLOY_UFW` | `true` | Let `init` allow the SSH port, 80 and 443 in UFW and enable it; `false` when a cloud firewall is used |
 | `DEPLOY_CONTAINER_PORT` | driver | Port the `app` container listens on |
 | `DEPLOY_CONTAINER_UID` | driver | Container user ID, used to own the site's `data/` paths |
 | `DEPLOY_CONTAINER_GID` | driver | Container group ID, used to own the site's `data/` paths |

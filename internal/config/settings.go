@@ -120,7 +120,7 @@ var settings = []setting{
 		set: oneOf([]string{"stream", "file"}, func(c *Config, v string) { c.TransferMode = v })},
 
 	// Server layout and proxy.
-	{Key: "DEPLOY_PATH", Default: "/opt/deployments", Doc: "Base directory on the server; each site lives in `<path>/<domain>`",
+	{Key: "DEPLOY_PATH", Default: "/opt/deployments", Doc: "Base directory on the server; each site lives in `<path>/<site>`, the domain with dots as `_` (`example_com`)",
 		set: func(c *Config, v string) error {
 			c.DeployPath = strings.TrimRight(v, "/")
 			if !strings.HasPrefix(v, "/") || c.DeployPath == "" {
@@ -136,7 +136,7 @@ var settings = []setting{
 		set: func(c *Config, v string) error { c.ClientMaxBodySize = v; return nil }},
 	{Key: "DEPLOY_SSL_EMAIL", Doc: "Let's Encrypt account email, for notices about the account; without one, Certbot registers without an email",
 		set: func(c *Config, v string) error { c.SSLEmail = v; return nil }},
-	{Key: "DEPLOY_UFW", Default: "true", Doc: "Let `init` open ports 22/80/443 with UFW; `false` when a cloud firewall is used",
+	{Key: "DEPLOY_UFW", Default: "true", Doc: "Let `init` allow the SSH port, 80 and 443 in UFW and enable it; `false` when a cloud firewall is used",
 		set: boolSetting(func(c *Config, b bool) { c.UFW = b })},
 
 	// Containers.
