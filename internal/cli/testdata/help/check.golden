@@ -9,7 +9,8 @@ Flags:
       --platform string      build platform: auto, linux/amd64, linux/arm64 or linux/arm/v7
 
 Global Flags:
-  -c, --config string   env file to load instead of .env.deploy.<env>
-  -e, --env string      environment: loads .env.deploy.<env>
-      --no-tty          never prompt; plain output (default when CI=true)
-  -v, --verbose         stream docker build output
+  -c, --config string           env file to load instead of .env.deploy.<env>
+  -e, --env string              environment: loads .env.deploy.<env>
+      --lock-timeout duration   wait this long for another operation on the site to finish (10m when CI=true)
+      --no-tty                  never prompt; plain output (default when CI=true)
+  -v, --verbose                 stream docker build output

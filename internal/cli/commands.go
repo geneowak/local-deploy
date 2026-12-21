@@ -7,6 +7,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -46,6 +47,12 @@ Never commit these files: they hold server details and secrets.`,
 	f.StringVarP(&inv.configFile, "config", "c", "", "env file to load instead of .env.deploy.<env>")
 	f.BoolVarP(&inv.verbose, "verbose", "v", false, "stream docker build output")
 	f.BoolVar(&inv.noTTY, "no-tty", ci == "true", "never prompt; plain output (default when CI=true)")
+	// Pipelines queue behind each other; people at a terminal would rather know at once.
+	lockWait := time.Duration(0)
+	if ci == "true" {
+		lockWait = 10 * time.Minute
+	}
+	f.DurationVar(&inv.lockTimeout, "lock-timeout", lockWait, "wait this long for another operation on the site to finish (10m when CI=true)")
 
 	root.AddGroup(&cobra.Group{ID: "project", Title: "Project:"}, &cobra.Group{ID: "server", Title: "Server:"})
 	for _, c := range []*cobra.Command{inv.setupCmd(), inv.driversCmd()} {

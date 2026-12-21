@@ -37,10 +37,19 @@ type Host interface {
 	DialTCP(ctx context.Context, addr string) (net.Conn, error)
 	// Platform returns the host's Docker platform, such as "linux/amd64".
 	Platform(ctx context.Context) (string, error)
-	// Lock takes the site's exclusive operation lock; unlock releases it.
-	Lock(ctx context.Context, name string) (unlock func() error, err error)
+	// Lock takes an exclusive lock on the file name, waiting up to wait if another
+	// operation holds it (0: fail at once).
+	Lock(ctx context.Context, name string, wait time.Duration) (Lock, error)
 	// Reconnect replaces the connection, for example to pick up new group membership.
 	Reconnect(ctx context.Context) error
+}
+
+// Lock is an exclusive lock held on the host.
+type Lock interface {
+	// Err returns an error once the lock has been lost, for example because the SSH
+	// connection dropped. Commands check it before changing what serves traffic.
+	Err() error
+	Release() error
 }
 
 // Docker is the local Docker daemon. docker.CLI satisfies it.
@@ -58,6 +67,10 @@ type Deps struct {
 	Console *ui.Console // progress output (stderr)
 	Prompt  *ui.Prompter
 	Now     func() time.Time
+
+	// LockTimeout is how long to wait for another operation on the site to finish
+	// (0: fail at once).
+	LockTimeout time.Duration
 }
 
 // Site is everything known about the deployment being operated on, resolved once per
@@ -102,13 +115,14 @@ func (s Site) proxySite(port int, tls bool) proxy.Site {
 	}
 }
 
-// lock takes the site lock. The returned function releases it and is meant for defer.
-func lock(ctx context.Context, d Deps, s Site) (func(), error) {
-	unlock, err := d.Host.Lock(ctx, path.Join(s.dir(), ".deploy.lock"))
-	if err != nil {
-		return nil, err
+// lock takes the site lock, so only one command changes the site at a time.
+func lock(ctx context.Context, d Deps, s Site) (Lock, error) {
+	if d.LockTimeout > 0 {
+		d.Console.Stepf("Taking the site lock on %s (waiting up to %s)", s.Config.Host, d.LockTimeout)
+	} else {
+		d.Console.Stepf("Taking the site lock on %s", s.Config.Host)
 	}
-	return func() { _ = unlock() }, nil
+	return d.Host.Lock(ctx, path.Join(s.dir(), ".deploy.lock"), d.LockTimeout)
 }
 
 // confirm asks question unless force is set.

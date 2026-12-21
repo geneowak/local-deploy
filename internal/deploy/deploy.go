@@ -36,6 +36,7 @@ type release struct {
 	state   *State
 	compose compose.TransformResult
 	slot    Slot // the slot receiving this release
+	lock    Lock
 }
 
 // Deploy builds the project's image locally, loads it on the host, starts it in the
@@ -57,14 +58,13 @@ func Deploy(ctx context.Context, d Deps, s Site, opts DeployOptions) error {
 		return err
 	}
 
-	con.Stepf("Taking the deploy lock on %s", cfg.Host)
-	unlock, err := lock(ctx, d, s)
+	held, err := lock(ctx, d, s)
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer held.Release()
 
-	r := &release{d: d, s: s, opts: opts, project: p}
+	r := &release{d: d, s: s, opts: opts, project: p, lock: held}
 	if err := r.build(ctx); err != nil {
 		return err
 	}
@@ -222,6 +222,10 @@ func (r *release) start(ctx context.Context) error {
 func (r *release) cutover(ctx context.Context) error {
 	con, cfg, st := r.d.Console, r.s.Config, r.state
 	port := st.Port(r.slot)
+	// Without the lock another operation may be changing the site; do not switch traffic.
+	if err := r.lock.Err(); err != nil {
+		return err
+	}
 	con.Stepf("Moving traffic to %s (port %d)", r.slot, port)
 
 	status, err := r.d.Proxy.Status(ctx, cfg.Domain, cfg.SanitizedDomain)

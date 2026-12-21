@@ -70,6 +70,7 @@ type invocation struct {
 	*App
 	env, configFile string
 	verbose, noTTY  bool
+	lockTimeout     time.Duration
 
 	con    *ui.Console
 	prompt *ui.Prompter // the only reader of In, so piped answers are never lost (M-11)
@@ -133,6 +134,8 @@ func (inv *invocation) remote(ctx context.Context, s deploy.Site, fn func(deploy
 		Console: inv.con,
 		Prompt:  inv.prompt,
 		Now:     inv.Now,
+
+		LockTimeout: inv.lockTimeout,
 	})
 }
 

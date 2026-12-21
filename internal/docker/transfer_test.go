@@ -150,7 +150,7 @@ func TestBuildArgs(t *testing.T) {
 		Dockerfile: "Dockerfile", Platform: "linux/arm64", Tag: "site-app:1",
 		BuildArgs: map[string]string{"VITE_B": "2", "VITE_A": "1"},
 	})
-	want := []string{"build", "--platform", "linux/arm64", "-f", "Dockerfile", "-t", "site-app:1",
+	want := []string{"build", "--load", "--platform", "linux/arm64", "-f", "Dockerfile", "-t", "site-app:1",
 		"--build-arg", "VITE_A=1", "--build-arg", "VITE_B=2", "."}
 	if !slices.Equal(got, want) {
 		t.Fatalf("BuildArgs = %q", got)

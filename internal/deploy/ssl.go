@@ -28,11 +28,11 @@ func SSL(ctx context.Context, d Deps, s Site, opts SSLOptions) error {
 		return err
 	}
 
-	unlock, err := lock(ctx, d, s)
+	held, err := lock(ctx, d, s)
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer held.Release()
 	if st, err = LoadState(ctx, d.Host, s.dir()); err != nil { // reread under the lock
 		return err
 	}

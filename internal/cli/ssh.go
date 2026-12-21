@@ -2,9 +2,10 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
-
-	"golang.org/x/crypto/ssh"
+	"github.com/geneowak/local-deploy/internal/deploy"
+	"time"
 
 	"github.com/geneowak/local-deploy/internal/config"
 	"github.com/geneowak/local-deploy/internal/remote"
@@ -14,12 +15,15 @@ import (
 // sshConn adapts *remote.Client to deploy.Host.
 type sshConn struct{ *remote.Client }
 
-func (c sshConn) Lock(ctx context.Context, name string) (func() error, error) {
-	l, err := c.AcquireLock(ctx, name)
+func (c sshConn) Lock(ctx context.Context, name string, wait time.Duration) (deploy.Lock, error) {
+	l, err := c.AcquireLock(ctx, name, wait)
+	if errors.Is(err, remote.ErrLockHeld) {
+		return nil, ui.WithHint(err, "wait for it to finish, or pass --lock-timeout 10m to wait for it")
+	}
 	if err != nil {
 		return nil, err
 	}
-	return l.Release, nil
+	return l, nil
 }
 
 // dialSSH connects with the credentials in cfg (key content, key file, ssh-agent or the
@@ -42,8 +46,8 @@ func dialSSH(ctx context.Context, cfg *config.Config, p *ui.Prompter) (Conn, err
 				return []byte(s), err
 			},
 		},
-		HostKeyCallback: hostKeys,
-		SudoPassword:    sudoPassword(cfg, p),
+		HostKeys:     hostKeys,
+		SudoPassword: sudoPassword(cfg, p),
 	})
 	if err != nil {
 		return nil, err
@@ -53,7 +57,7 @@ func dialSSH(ctx context.Context, cfg *config.Config, p *ui.Prompter) (Conn, err
 
 // hostKeyCallback trusts only DEPLOY_SSH_KNOWN_HOSTS when it is set. Otherwise it uses
 // ~/.ssh/known_hosts and asks before trusting a host seen for the first time.
-func hostKeyCallback(cfg *config.Config, p *ui.Prompter) (ssh.HostKeyCallback, error) {
+func hostKeyCallback(cfg *config.Config, p *ui.Prompter) (*remote.HostKeys, error) {
 	if cfg.KnownHosts != nil {
 		return remote.PinnedHostKeys(cfg.KnownHosts)
 	}

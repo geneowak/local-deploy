@@ -3,6 +3,7 @@ package deploy_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -27,20 +28,22 @@ import (
 // fakeHost is an in-memory deployment host. It keeps files in a map and answers the
 // handful of commands whose output the engine parses.
 type fakeHost struct {
-	mu          sync.Mutex
-	platform    string
-	files       map[string]string
-	cmds        []string
-	sudoCmds    []string
-	ssOutput    string // `ss -tlnH` listeners
-	psOutput    string // `docker compose ps --format json`
-	imagesOut   string // `docker image ls`
-	logsOutput  string // streamed by RunStreaming
-	loaded      int    // images received by `docker load`
-	dialTarget  string // where DialTCP really connects
-	failOn      string // Run fails for commands containing this
-	reconnected int
-	locks       int // currently held
+	mu             sync.Mutex
+	platform       string
+	files          map[string]string
+	cmds           []string
+	sudoCmds       []string
+	ssOutput       string // `ss -tlnH` listeners
+	psOutput       string // `docker compose ps --format json`
+	imagesOut      string // `docker image ls`
+	logsOutput     string // streamed by RunStreaming
+	loaded         int    // images received by `docker load`
+	dialTarget     string // where DialTCP really connects
+	failOn         string // Run fails for commands containing this
+	reconnected    int
+	locks          int  // currently held
+	lockLost       bool // held locks report that they were lost
+	noDockerAccess bool // docker info fails, as before the user joined the docker group
 }
 
 var _ deploy.Host = (*fakeHost)(nil)
@@ -70,6 +73,11 @@ func (f *fakeHost) Run(_ context.Context, cmd string) (string, error) {
 		f.loaded++
 	case strings.Contains(cmd, "ss -tlnH"):
 		return f.ssOutput, nil
+	case strings.HasPrefix(cmd, "docker info"):
+		if f.noDockerAccess {
+			return "", errors.New("permission denied while trying to connect to the Docker daemon socket")
+		}
+		return "29.1.0\n", nil
 	case strings.Contains(cmd, "docker compose version"):
 		return "Docker Compose version v2.29.7\n", nil
 	case strings.Contains(cmd, "ps -a --format json"):
@@ -155,19 +163,39 @@ func (f *fakeHost) DialTCP(ctx context.Context, addr string) (net.Conn, error) {
 
 func (f *fakeHost) Platform(context.Context) (string, error) { return f.platform, nil }
 
-func (f *fakeHost) Lock(context.Context, string) (func() error, error) {
+func (f *fakeHost) Lock(context.Context, string, time.Duration) (deploy.Lock, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.locks > 0 {
 		return nil, fmt.Errorf("lock already held")
 	}
 	f.locks++
-	return func() error {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		f.locks--
-		return nil
-	}, nil
+	return &fakeLock{host: f}, nil
+}
+
+// fakeLock is a lock on fakeHost; setting host.lockLost makes it report a lost lock.
+type fakeLock struct {
+	host     *fakeHost
+	released bool
+}
+
+func (l *fakeLock) Err() error {
+	l.host.mu.Lock()
+	defer l.host.mu.Unlock()
+	if l.host.lockLost {
+		return errors.New("lost the remote lock")
+	}
+	return nil
+}
+
+func (l *fakeLock) Release() error {
+	l.host.mu.Lock()
+	defer l.host.mu.Unlock()
+	if !l.released {
+		l.released = true
+		l.host.locks--
+	}
+	return nil
 }
 
 func (f *fakeHost) Reconnect(context.Context) error {

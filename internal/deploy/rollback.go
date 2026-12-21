@@ -82,11 +82,11 @@ func Rollback(ctx context.Context, d Deps, s Site, decision RollbackDecision) er
 		}
 	}
 
-	unlock, err := lock(ctx, d, s)
+	held, err := lock(ctx, d, s)
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	defer held.Release()
 
 	siteDir := s.dir()
 	st, err := LoadState(ctx, h, siteDir)

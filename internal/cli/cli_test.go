@@ -42,9 +42,14 @@ func (*fakeConn) DialTCP(context.Context, string) (net.Conn, error) {
 	return nil, errors.New("no network")
 }
 func (*fakeConn) Platform(context.Context) (string, error) { return "linux/amd64", nil }
-func (*fakeConn) Lock(context.Context, string) (func() error, error) {
-	return func() error { return nil }, nil
+func (*fakeConn) Lock(context.Context, string, time.Duration) (deploy.Lock, error) {
+	return nopLock{}, nil
 }
+
+type nopLock struct{}
+
+func (nopLock) Err() error                        { return nil }
+func (nopLock) Release() error                    { return nil }
 func (*fakeConn) Reconnect(context.Context) error { return nil }
 func (c *fakeConn) Close() error {
 	c.closed = true

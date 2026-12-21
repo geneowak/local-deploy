@@ -122,8 +122,15 @@ func Check(ctx context.Context, d Deps, s Site, opts CheckOptions) error {
 	}
 	con.Successf("SSH and sudo work (build platform %s)", platform)
 
-	con.Stepf("Checking Docker Compose and nginx on the host")
-	out, err := d.Host.Run(ctx, "docker compose version")
+	con.Stepf("Checking Docker, Docker Compose and nginx on the host")
+	// `docker info` needs the daemon and access to it (the docker group), which deploys
+	// need too; `docker compose version` works without either (L-07).
+	out, err := d.Host.Run(ctx, "docker info --format '{{.ServerVersion}}'")
+	if err != nil {
+		return ui.WithHint(fmt.Errorf("%s cannot use Docker on the host: %w", cfg.User, err), "run `local-deploy init` first")
+	}
+	con.Infof("Docker %s", strings.TrimSpace(out))
+	out, err = d.Host.Run(ctx, "docker compose version")
 	if err != nil {
 		return ui.WithHint(fmt.Errorf("docker compose is not available on the host: %w", err), "run `local-deploy init` first")
 	}

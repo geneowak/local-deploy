@@ -24,6 +24,9 @@ import (
 const (
 	defaultPort    = 22
 	defaultTimeout = 15 * time.Second
+	// keepAliveInterval keeps idle connections open through NAT and firewalls, for example
+	// while a long local build runs and the lock session sits idle (M-02).
+	keepAliveInterval = 15 * time.Second
 )
 
 // Options configures a Client.
@@ -33,8 +36,8 @@ type Options struct {
 	User    string
 	Timeout time.Duration // dial and handshake timeout; defaults to 15s
 
-	Auth            KeyAuth
-	HostKeyCallback ssh.HostKeyCallback // required; see KnownHosts and PinnedHostKeys
+	Auth     KeyAuth
+	HostKeys *HostKeys // required; see KnownHosts and PinnedHostKeys
 
 	// SudoPassword supplies the sudo password when passwordless sudo is not configured.
 	// It is called at most once per Client. Nil means "no password available".
@@ -59,8 +62,8 @@ func Dial(ctx context.Context, opts Options) (*Client, error) {
 	if opts.Timeout == 0 {
 		opts.Timeout = defaultTimeout
 	}
-	if opts.HostKeyCallback == nil {
-		return nil, errors.New("remote: HostKeyCallback is required")
+	if opts.HostKeys == nil {
+		return nil, errors.New("remote: HostKeys is required")
 	}
 	c := &Client{opts: opts}
 	c.sudo = &sudoManager{host: c, password: opts.SudoPassword}
@@ -91,10 +94,11 @@ func (c *Client) Reconnect(ctx context.Context) error {
 		return fmt.Errorf("dial ssh %s: %w", addr, err)
 	}
 	cfg := &ssh.ClientConfig{
-		User:            c.opts.User,
-		Auth:            methods,
-		HostKeyCallback: c.opts.HostKeyCallback,
-		Timeout:         c.opts.Timeout,
+		User:              c.opts.User,
+		Auth:              methods,
+		HostKeyCallback:   c.opts.HostKeys.callback(),
+		HostKeyAlgorithms: c.opts.HostKeys.algorithms(addr, raw.RemoteAddr()),
+		Timeout:           c.opts.Timeout,
 	}
 	sshConn, chans, reqs, err := ssh.NewClientConn(raw, addr, cfg)
 	if err != nil {
@@ -103,9 +107,12 @@ func (c *Client) Reconnect(ctx context.Context) error {
 		return fmt.Errorf("ssh handshake with %s: %w", addr, err)
 	}
 
+	conn := ssh.NewClient(sshConn, chans, reqs)
+	go keepAlive(conn, keepAliveInterval)
+
 	c.mu.Lock()
 	oldConn, oldAgent := c.conn, c.agentConn
-	c.conn, c.agentConn = ssh.NewClient(sshConn, chans, reqs), agentConn
+	c.conn, c.agentConn = conn, agentConn
 	c.mu.Unlock()
 
 	if oldConn != nil {
@@ -115,6 +122,45 @@ func (c *Client) Reconnect(ctx context.Context) error {
 		_ = oldAgent.Close()
 	}
 	return nil
+}
+
+// keepAlive sends a keepalive request every interval until the connection closes. If the
+// server stops answering, it closes the connection, so commands and the lock session fail
+// visibly instead of hanging.
+func keepAlive(conn *ssh.Client, interval time.Duration) {
+	closed := make(chan struct{})
+	go func() {
+		_ = conn.Wait()
+		close(closed)
+	}()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-closed:
+			return
+		case <-ticker.C:
+		}
+		reply := make(chan error, 1)
+		go func() {
+			// OpenSSH answers unknown global requests with a failure, which is fine: any
+			// answer proves the connection is alive.
+			_, _, err := conn.SendRequest("keepalive@openssh.com", true, nil)
+			reply <- err
+		}()
+		select {
+		case <-closed:
+			return
+		case err := <-reply:
+			if err != nil {
+				_ = conn.Close()
+				return
+			}
+		case <-time.After(3 * interval):
+			_ = conn.Close()
+			return
+		}
+	}
 }
 
 // Close forgets any cached sudo password and closes the connection.

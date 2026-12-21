@@ -195,6 +195,7 @@ Global flags:
 | `-c, --config <path>` | Load this env file instead. |
 | `-v, --verbose` | Stream `docker build` output. |
 | `--no-tty` | Never prompt, plain output. The default when `CI=true`. |
+| `--lock-timeout <duration>` | Wait this long for another operation on the same site to finish, for example `10m`. Without it, a second command fails at once; with `CI=true` it waits 10 minutes. |
 
 Commands that change the server ask for confirmation; `--force` skips it. Without a terminal, they
 fail instead of guessing, and the error says which flag to pass. `local-deploy <command> --help`

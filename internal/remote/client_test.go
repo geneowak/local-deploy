@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -24,8 +25,8 @@ import (
 func dial(t *testing.T, s *testServer, opts remote.Options) *remote.Client {
 	t.Helper()
 	opts.Host, opts.Port, opts.User = s.host, s.portNum(), "deploy"
-	if opts.HostKeyCallback == nil {
-		opts.HostKeyCallback = ssh.FixedHostKey(s.hostSigner.PublicKey())
+	if opts.HostKeys == nil {
+		opts.HostKeys = pinned(t, s)
 	}
 	if opts.Auth.Key == nil && opts.Auth.KeyFile == "" {
 		opts.Auth.KeyFile = s.clientKey
@@ -37,6 +38,16 @@ func dial(t *testing.T, s *testServer, opts remote.Options) *remote.Client {
 	}
 	t.Cleanup(func() { _ = c.Close() })
 	return c
+}
+
+// pinned trusts only the server's Ed25519 key, not its preferred ECDSA key.
+func pinned(t *testing.T, s *testServer) *remote.HostKeys {
+	t.Helper()
+	keys, err := remote.PinnedHostKeys([]byte(fmt.Sprintf("[%s]:%s %s", s.host, s.port, ssh.MarshalAuthorizedKey(s.hostSigner.PublicKey()))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return keys
 }
 
 func TestKnownHosts_TrustOnFirstUseThenRejectChangedKey(t *testing.T) {
@@ -53,7 +64,7 @@ func TestKnownHosts_TrustOnFirstUseThenRejectChangedKey(t *testing.T) {
 
 	passphrasePrompts := 0
 	c := dial(t, s, remote.Options{
-		HostKeyCallback: cb,
+		HostKeys: cb,
 		Auth: remote.KeyAuth{KeyFile: s.encKey, PassphrasePrompt: func(string) ([]byte, error) {
 			passphrasePrompts++
 			return []byte(s.encPass), nil
@@ -81,8 +92,8 @@ func TestKnownHosts_TrustOnFirstUseThenRejectChangedKey(t *testing.T) {
 	}
 	_, err = remote.Dial(t.Context(), remote.Options{
 		Host: s.host, Port: s.portNum(), User: "deploy",
-		Auth:            remote.KeyAuth{KeyFile: s.clientKey, AgentSocket: "/nonexistent"},
-		HostKeyCallback: cb,
+		Auth:     remote.KeyAuth{KeyFile: s.clientKey, AgentSocket: "/nonexistent"},
+		HostKeys: cb,
 	})
 	if err == nil || !strings.Contains(err.Error(), "host key for") || !strings.Contains(err.Error(), "has changed") {
 		t.Fatalf("expected changed host key error, got %v", err)
@@ -97,7 +108,7 @@ func TestPinnedHostKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Key content (as from DEPLOY_SSH_KEY) instead of a file.
-	dial(t, s, remote.Options{HostKeyCallback: cb, Auth: remote.KeyAuth{Key: s.clientPEM}})
+	dial(t, s, remote.Options{HostKeys: cb, Auth: remote.KeyAuth{Key: s.clientPEM}})
 
 	unrelated, err := remote.PinnedHostKeys([]byte("other.example.com " + string(ssh.MarshalAuthorizedKey(s.hostSigner.PublicKey()))))
 	if err != nil {
@@ -105,8 +116,8 @@ func TestPinnedHostKeys(t *testing.T) {
 	}
 	_, err = remote.Dial(t.Context(), remote.Options{
 		Host: s.host, Port: s.portNum(), User: "deploy",
-		Auth:            remote.KeyAuth{Key: s.clientPEM},
-		HostKeyCallback: unrelated,
+		Auth:     remote.KeyAuth{Key: s.clientPEM},
+		HostKeys: unrelated,
 	})
 	if err == nil || !strings.Contains(err.Error(), "not in DEPLOY_SSH_KNOWN_HOSTS") {
 		t.Fatalf("expected unpinned host error, got %v", err)
@@ -127,16 +138,16 @@ func TestKeyAuth_EncryptedKeyNeedsPassphrase(t *testing.T) {
 
 	_, err = remote.Dial(t.Context(), remote.Options{
 		Host: s.host, Port: s.portNum(), User: "deploy",
-		Auth:            remote.KeyAuth{Key: enc},
-		HostKeyCallback: ssh.FixedHostKey(s.hostSigner.PublicKey()),
+		Auth:     remote.KeyAuth{Key: enc},
+		HostKeys: pinned(t, s),
 	})
 	if err == nil || !strings.Contains(err.Error(), "DEPLOY_SSH_KEY_PASSPHRASE") {
 		t.Fatalf("expected passphrase hint, got %v", err)
 	}
 	_, err = remote.Dial(t.Context(), remote.Options{
 		Host: s.host, Port: s.portNum(), User: "deploy",
-		Auth:            remote.KeyAuth{AgentSocket: "/nonexistent", DefaultKeyFiles: []string{filepath.Join(t.TempDir(), "missing")}},
-		HostKeyCallback: ssh.FixedHostKey(s.hostSigner.PublicKey()),
+		Auth:     remote.KeyAuth{AgentSocket: "/nonexistent", DefaultKeyFiles: []string{filepath.Join(t.TempDir(), "missing")}},
+		HostKeys: pinned(t, s),
 	})
 	if err == nil || !strings.Contains(err.Error(), "no ssh key found") {
 		t.Fatalf("expected missing key error, got %v", err)
@@ -181,11 +192,11 @@ func TestLock(t *testing.T) {
 	c := dial(t, s, remote.Options{})
 	const lockPath = "/opt/deployments/example_com/.deploy.lock"
 
-	first, err := c.AcquireLock(t.Context(), lockPath)
+	first, err := c.AcquireLock(t.Context(), lockPath, 0)
 	if err != nil {
 		t.Fatalf("AcquireLock: %v", err)
 	}
-	if _, err := c.AcquireLock(t.Context(), lockPath); !errors.Is(err, remote.ErrLockHeld) {
+	if _, err := c.AcquireLock(t.Context(), lockPath, 0); !errors.Is(err, remote.ErrLockHeld) {
 		t.Fatalf("second AcquireLock = %v, want ErrLockHeld", err)
 	}
 	if err := first.Release(); err != nil {
@@ -194,11 +205,29 @@ func TestLock(t *testing.T) {
 	if err := first.Release(); err != nil {
 		t.Fatalf("second Release: %v", err)
 	}
-	again, err := c.AcquireLock(t.Context(), lockPath)
+	again, err := c.AcquireLock(t.Context(), lockPath, 0)
 	if err != nil {
 		t.Fatalf("AcquireLock after release: %v", err)
 	}
+	if err := again.Err(); err != nil {
+		t.Fatalf("Err on a held lock = %v", err)
+	}
+	// A lock whose session ends (for example a dropped connection) reports it (M-02).
+	s.dropLocks()
+	deadline := time.Now().Add(5 * time.Second)
+	for again.Err() == nil && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !errors.Is(again.Err(), remote.ErrLockLost) {
+		t.Fatalf("Err after the session ended = %v, want ErrLockLost", again.Err())
+	}
 	_ = again.Release()
+
+	// Other failures are not reported as contention (M-01).
+	_, err = c.AcquireLock(t.Context(), "/forbidden/site/.deploy.lock", 0)
+	if err == nil || errors.Is(err, remote.ErrLockHeld) || !strings.Contains(err.Error(), "Permission denied") {
+		t.Fatalf("AcquireLock in an unwritable directory = %v", err)
+	}
 	var nilLock *remote.Lock
 	if err := nilLock.Release(); err != nil {
 		t.Fatalf("nil Release: %v", err)

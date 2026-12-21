@@ -215,3 +215,31 @@ func TestDeploy_RefusesEnvFilesInBuildContext(t *testing.T) {
 		t.Fatal("the guard ran after building or touching the host")
 	}
 }
+
+// A deploy whose lock was lost (for example a dropped connection) must not switch traffic.
+func TestDeploy_LostLockStopsBeforeCutover(t *testing.T) {
+	s := scaffoldSite(t, "spa")
+	e := newEnv()
+	e.host.serveHealth(t, http.StatusOK)
+	e.host.lockLost = true
+	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
+	if err == nil || !strings.Contains(err.Error(), "lost the remote lock") {
+		t.Fatalf("Deploy = %v, want a lost-lock error", err)
+	}
+	if len(e.proxy.switched)+len(e.proxy.applied) != 0 {
+		t.Fatal("traffic moved without the lock")
+	}
+	if e.host.locks != 0 {
+		t.Fatal("the lock was not released")
+	}
+}
+
+func TestCheck_NeedsDockerAccess(t *testing.T) {
+	s := scaffoldSite(t, "spa")
+	e := newEnv()
+	e.host.noDockerAccess = true
+	err := deploy.Check(t.Context(), e.deps(""), s, deploy.CheckOptions{})
+	if err == nil || !strings.Contains(err.Error(), "cannot use Docker") || !strings.Contains(ui.Hint(err), "init") {
+		t.Fatalf("Check = %v (hint %q)", err, ui.Hint(err))
+	}
+}

@@ -2,7 +2,9 @@ package remote_test
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/pem"
 	"errors"
@@ -34,7 +36,7 @@ type testServer struct {
 	dir        string
 
 	mu    sync.Mutex
-	locks map[string]bool
+	locks map[string]ssh.Channel
 }
 
 func startServer(t *testing.T) *testServer {
@@ -69,7 +71,7 @@ func startServer(t *testing.T) *testServer {
 		encPass:    "key-passphrase-123",
 		sudoPass:   "sudo-secret",
 		dir:        t.TempDir(),
-		locks:      map[string]bool{},
+		locks:      map[string]ssh.Channel{},
 	}
 	if err := os.WriteFile(s.clientKey, s.clientPEM, 0o600); err != nil {
 		t.Fatal(err)
@@ -91,6 +93,17 @@ func startServer(t *testing.T) *testServer {
 		},
 	}
 	cfg.AddHostKey(hostSigner)
+	// A second host key, which clients prefer over Ed25519. Tests pin only hostSigner, as
+	// OpenSSH records only the negotiated key, so they cover H-06.
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecSigner, err := ssh.NewSignerFromKey(ecKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.AddHostKey(ecSigner)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -212,19 +225,23 @@ func (s *testServer) exec(ch ssh.Channel, cmd string) int {
 		}
 		_, _ = io.WriteString(ch, "SUDO:"+strings.TrimPrefix(cmd, "sudo -S -p '' -- "))
 		return 0
-	case strings.Contains(cmd, "exec flock -n "):
-		s.mu.Lock()
-		if s.locks[cmd] {
-			s.mu.Unlock()
-			_, _ = io.WriteString(ch.Stderr(), "flock: busy\n")
+	case strings.Contains(cmd, "exec flock "):
+		if strings.Contains(cmd, "/forbidden/") {
+			_, _ = io.WriteString(ch.Stderr(), "mkdir: cannot create directory '/forbidden': Permission denied\n")
 			return 1
 		}
-		s.locks[cmd] = true
+		key := lastQuoted(strings.Split(cmd, " sh -c ")[0]) // the lock file
+		s.mu.Lock()
+		if s.locks[key] != nil {
+			s.mu.Unlock()
+			return 75 // flock -E 75: held by someone else
+		}
+		s.locks[key] = ch
 		s.mu.Unlock()
 		_, _ = io.WriteString(ch, "ACQUIRED\n")
 		_, _ = io.Copy(io.Discard, ch)
 		s.mu.Lock()
-		delete(s.locks, cmd)
+		delete(s.locks, key)
 		s.mu.Unlock()
 		return 0
 	case strings.HasPrefix(cmd, "if [ -f "): // ReadFile
@@ -243,6 +260,16 @@ func (s *testServer) exec(ch ssh.Channel, cmd string) int {
 	default:
 		_, _ = io.WriteString(ch.Stderr(), "unknown command: "+cmd+"\n")
 		return 127
+	}
+}
+
+// dropLocks ends every lock session, as a dropped connection would.
+func (s *testServer) dropLocks() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key, ch := range s.locks {
+		_ = ch.Close()
+		delete(s.locks, key)
 	}
 }
 
