@@ -1,0 +1,84 @@
+# Contributing
+
+Thank you for helping. Bug reports, fixes, docs and new drivers are all welcome.
+
+## Before you start
+
+- For a bug, open an issue with the command you ran, the output (with `-v`), your OS, and the
+  server's Ubuntu and nginx versions. **Remove hostnames, IPs and secrets** from what you paste, and
+  never attach an `.env.deploy.*` file.
+- For a new feature or driver, open an issue first so we can agree on the shape before you write it.
+- Security problems: do not open a public issue. Use GitHub's private vulnerability reporting
+  ("Security" tab → "Report a vulnerability").
+
+## Development setup
+
+You need Go (the version in `go.mod`) and Docker.
+
+```sh
+git clone https://github.com/geneowak/local-deploy
+cd local-deploy
+go build ./...
+go test ./...
+```
+
+`docs/architecture.md` explains the packages and how a deploy runs. `docs/writing-a-driver.md`
+walks through adding a framework.
+
+## Checks
+
+CI runs these on every pull request. Run them before pushing:
+
+```sh
+gofmt -s -l .                  # must print nothing
+go vet ./...
+go tool staticcheck ./...
+go tool govulncheck ./...
+go test -race -cover ./...
+go test -tags=nginx -run TestNginxSyntax ./internal/drivers   # needs Docker
+```
+
+Generated files have `-update` flags. Re-run them after an intended change and review the diff:
+
+```sh
+go test ./internal/config -run TestReadmeSettingsTable -update   # README settings table
+go test ./internal/compose -run TestTransform_Golden -update     # generated compose files
+go test ./internal/cli -run TestHelp_Golden -update              # help text
+```
+
+Fuzz targets live next to the parsers. Run one for a while when you change a parser:
+
+```sh
+go test ./internal/config -run '^$' -fuzz FuzzEnvRoundTrip -fuzztime 1m
+go test ./internal/driver -run '^$' -fuzz FuzzParseDockerfileArgs -fuzztime 1m
+```
+
+## Code style
+
+- Follow [Effective Go](https://go.dev/doc/effective_go) and
+  [Go Code Review Comments](https://go.dev/wiki/CodeReviewComments). Prefer plain code over clever code.
+- Respect the import rules in `architecture_test.go`. If a change needs a new import edge, explain why
+  in the pull request.
+- Error strings are lower case, without a trailing period, and say what failed. When the user can do
+  something about it, wrap the error with `ui.WithHint` instead of adding instructions to the message.
+- Comments explain why, not what.
+- Tests use `t.Context()`, table-driven cases, and the fakes in `internal/deploy/fakes_test.go`. Test the
+  outcome, such as "the live release still serves after a failed deploy", not exact command strings.
+- Never print secret values or app env values. Settings marked `Secret` in
+  `internal/config/settings.go` must never reach output; env merges report key names only.
+
+## Commits and pull requests
+
+- Keep one logical change per commit, with a message in the form `area: what changed`, for example
+  `drivers/laravel: create the SQLite directory`.
+- Update the README and docs in the same pull request when behaviour changes.
+- Every pull request must pass CI.
+
+## Env files
+
+Do not commit `.env.deploy.*` files, not even in tests. Test fixtures use documentation values
+(`203.0.113.10`, `example.com`) and are named `*.example`, or are written to `t.TempDir()`.
+
+## License
+
+By contributing, you agree that your contributions are licensed under the [Apache License 2.0](LICENSE).
