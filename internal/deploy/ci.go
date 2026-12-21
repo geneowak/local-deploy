@@ -37,7 +37,7 @@ type CIReadiness struct {
 	Platform string
 }
 
-// CIReady checks that the site can be deployed from CI (PLAN-V2 §8.5): a release is live,
+// CIReady checks that the site can be deployed from CI: a release is live,
 // so the server holds the runtime env, and privileged actions work in the configured mode.
 func CIReady(ctx context.Context, d Deps, s Site) (*CIReadiness, error) {
 	st, err := loadSite(ctx, d.Host, s)

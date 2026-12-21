@@ -26,7 +26,7 @@ func liveSite(t *testing.T, app string, e *env) deploy.Site {
 	return s
 }
 
-// unchanged checks that a failed deploy left the live release as it was (H-03).
+// unchanged checks that a failed deploy left the live release as it was.
 func unchanged(t *testing.T, e *env, s deploy.Site, stateBefore string) {
 	t.Helper()
 	dir := s.Config.AppDeployDir()
@@ -79,7 +79,7 @@ func TestDeploy_ReleaseCommandNone(t *testing.T) {
 	}
 }
 
-// H-10: a crashed slot fails the deploy at once, not after the health timeout.
+// A crashed slot fails the deploy at once, not after the health timeout.
 func TestDeploy_CrashedSlotFailsFast(t *testing.T) {
 	for name, tc := range map[string]struct{ inspect, want string }{
 		"exited":     {"exited 3 0", "app-green stopped with exit code 3"},
@@ -149,7 +149,7 @@ func TestDeploy_CommitFailsMovesTrafficBack(t *testing.T) {
 	}
 }
 
-// L-08: after the commit, failures leave the release live and say how to retry.
+// After the commit, failures leave the release live and say how to retry.
 func TestDeploy_FollowUpFailures(t *testing.T) {
 	e := newEnv()
 	s := liveSite(t, "laravel", e)
@@ -217,7 +217,7 @@ func TestDeploy_BackingServices(t *testing.T) {
 	}
 }
 
-// CI-04: required keys may live only in the server's shared/.env, so CI needs no app secrets.
+// Required keys may live only in the server's shared/.env, so CI needs no app secrets.
 func TestDeploy_RequiredKeysFromTheServer(t *testing.T) {
 	e := newEnv()
 	s := liveSite(t, "laravel", e)
@@ -250,7 +250,7 @@ func TestDeploy_RequiredKeysFromTheServer(t *testing.T) {
 	}
 }
 
-// M-06: DEPLOY_ENV_UNSET deletes keys from the server's shared/.env, printing names only.
+// DEPLOY_ENV_UNSET deletes keys from the server's shared/.env, printing names only.
 func TestDeploy_EnvUnset(t *testing.T) {
 	e := newEnv()
 	s := liveSite(t, "spa", e)

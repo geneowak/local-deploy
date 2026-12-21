@@ -28,7 +28,7 @@ func ciProvider(lookupEnv func(string) (string, bool)) string {
 	return ""
 }
 
-// The rules for CI (PLAN-V2 §8.6). Outside CI they change nothing. In CI nothing ever
+// The rules for CI. Outside CI they change nothing. In CI nothing ever
 // prompts: --no-tty is the default.
 
 // allowInCI refuses a command that needs a person at the server, such as init with its full
@@ -52,7 +52,7 @@ func (inv *invocation) confirmDomainInCI(command string, s deploy.Site, typed st
 }
 
 // requireHostPin fails in CI unless the server's host key is pinned: a runner has no
-// known_hosts of its own and must never trust a key on first use (CI-02).
+// known_hosts of its own and must never trust a key on first use.
 func (inv *invocation) requireHostPin(s deploy.Site) error {
 	if inv.ci == "" || s.Config.KnownHosts != nil {
 		return nil

@@ -217,7 +217,7 @@ func TestLock(t *testing.T) {
 	if err := again.Err(); err != nil {
 		t.Fatalf("Err on a held lock = %v", err)
 	}
-	// A lock whose session ends (for example a dropped connection) reports it (M-02).
+	// A lock whose session ends (for example a dropped connection) reports it.
 	s.dropLocks()
 	deadline := time.Now().Add(5 * time.Second)
 	for again.Err() == nil && time.Now().Before(deadline) {
@@ -228,7 +228,7 @@ func TestLock(t *testing.T) {
 	}
 	_ = again.Release()
 
-	// Other failures are not reported as contention (M-01).
+	// Other failures are not reported as contention.
 	_, err = c.AcquireLock(t.Context(), "/forbidden/site/.deploy.lock", 0)
 	if err == nil || errors.Is(err, remote.ErrLockHeld) || !strings.Contains(err.Error(), "Permission denied") {
 		t.Fatalf("AcquireLock in an unwritable directory = %v", err)
@@ -246,7 +246,7 @@ func TestReadWriteFile(t *testing.T) {
 	if _, err := c.ReadFile(t.Context(), "/opt/deployments/site/state.json"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("ReadFile(missing) = %v, want fs.ErrNotExist", err)
 	}
-	// Larger than the 128 KiB single-argument limit that argv-embedded writes would hit (H-09).
+	// Larger than the 128 KiB single-argument limit that argv-embedded writes would hit.
 	payload := []byte(strings.Repeat("KEY='va$lue \"quoted\"'\n", 20000))
 	if err := c.WriteFile(t.Context(), "/opt/deployments/site/shared/.env", payload, 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)

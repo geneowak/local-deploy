@@ -74,7 +74,7 @@ func (CLI) Build(ctx context.Context, spec BuildSpec, out io.Writer) error {
 
 // BuildArgs returns the `docker` arguments for spec, with build args sorted for stable output.
 // --load puts the image in the local image store even when the default buildx builder is a
-// docker-container builder, which would otherwise keep it in its cache only (M-10).
+// docker-container builder, which would otherwise keep it in its cache only.
 func BuildArgs(spec BuildSpec) []string {
 	args := []string{"build", "--load", "--platform", spec.Platform, "-f", spec.Dockerfile, "-t", spec.Tag}
 	for _, k := range slices.Sorted(maps.Keys(spec.BuildArgs)) {

@@ -56,7 +56,7 @@ func TestPreparePaths_NeverRecursive(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The helper's prepare-path walks each path, refuses symlinks and chowns only the
-	// path itself (H-04; see internal/helper).
+	// path itself (see internal/helper).
 	want := []string{
 		"prepare-path /opt/deployments example_com data/storage/logs dir 1337 1000 0775",
 		"prepare-path /opt/deployments example_com data/db/app.sqlite file 1337 1000 0664",

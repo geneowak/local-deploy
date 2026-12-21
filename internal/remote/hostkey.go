@@ -128,7 +128,7 @@ func (h *HostKeys) callback() ssh.HostKeyCallback {
 //
 // Without this, the client may negotiate a key type the server has but known_hosts does
 // not record (OpenSSH stores only the type it negotiated), and a valid server would look
-// like a changed key (H-06, golang/go#29286).
+// like a changed key (golang/go#29286).
 func (h *HostKeys) algorithms(hostport string, remote net.Addr) []string {
 	check, err := h.load()
 	if err != nil {

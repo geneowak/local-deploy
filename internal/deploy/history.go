@@ -10,7 +10,7 @@ import (
 )
 
 // Origin says where a command runs from: the project's git commit, and the CI run or the
-// person that started it (CI-08). The cli fills it in; every field is optional.
+// person that started it. The cli fills it in; every field is optional.
 type Origin struct {
 	Commit     string `json:"commit,omitempty"`      // full git commit SHA
 	Ref        string `json:"ref,omitempty"`         // branch or tag

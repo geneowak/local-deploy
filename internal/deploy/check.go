@@ -75,7 +75,7 @@ func validateProject(ctx context.Context, con *ui.Console, s Site, allowPublicPo
 // buildPlatform returns the platform to build for: the host's, which DEPLOY_PLATFORM must
 // match unless it is "auto".
 // emulationWarning explains that building for platform on a daemon of another
-// architecture is slow (CI-10).
+// architecture is slow.
 func emulationWarning(daemon, platform string) string {
 	return fmt.Sprintf("The server is %s but the local Docker is %s: the build runs under QEMU emulation, often 5-20 times slower. "+
 		"Build on a %s machine, or in CI on a native runner such as GitHub's ubuntu-24.04-arm for arm64.", platform, daemon, platform)
@@ -140,7 +140,7 @@ func check(ctx context.Context, d Deps, s Site, opts CheckOptions) error {
 
 	con.Stepf("Checking Docker, Docker Compose and nginx on the host")
 	// `docker info` needs the daemon and access to it (the docker group), which deploys
-	// need too; `docker compose version` works without either (L-07).
+	// need too; `docker compose version` works without either.
 	out, err := d.Host.Run(ctx, "docker info --format '{{.ServerVersion}}'")
 	if err != nil {
 		return ui.WithHint(fmt.Errorf("%s cannot use Docker on the host: %w", cfg.User, err), "run `local-deploy init` first")

@@ -9,7 +9,7 @@ import (
 	"github.com/geneowak/local-deploy/internal/deploy"
 )
 
-// origin says where this run comes from (CI-08): the CI run or the local user, and the
+// origin says where this run comes from: the CI run or the local user, and the
 // project's git commit. CI variables are read explicitly; git fills in what they leave out.
 func (inv *invocation) origin(ctx context.Context, project string) deploy.Origin {
 	env := func(key string) string {

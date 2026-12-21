@@ -120,7 +120,7 @@ map $http_upgrade $local_deploy_connection_upgrade {
 }
 
 # Requests for a name that no site serves, such as a bare IP address or a destroyed site
-# whose DNS still points here, get no response instead of another site's content (M-04).
+# whose DNS still points here, get no response instead of another site's content.
 # nginx 1.18 lacks ssl_reject_handshake, so HTTPS uses a self-signed certificate. The listen
 # options match the sites' (http2), as nginx applies them per address.
 server {
@@ -200,7 +200,7 @@ func (n *Nginx) SwitchUpstream(ctx context.Context, site Site) error {
 }
 
 // apply sends the files to the helper's nginx-apply action as base64 lines on stdin, so
-// their content never appears in a command line (H-09). The helper installs them, runs
+// their content never appears in a command line. The helper installs them, runs
 // `nginx -t`, restores the previous files if it fails, and reloads nginx.
 func (n *Nginx) apply(ctx context.Context, site Site, upstream, siteFile string) error {
 	if site.Root == "" {
@@ -216,8 +216,8 @@ func (n *Nginx) apply(ctx context.Context, site Site, upstream, siteFile string)
 
 // EnableTLS runs certbot for the domain and its aliases, then applies the HTTPS site file.
 // Certbot answers the HTTP challenge from the webroot the site templates serve, so it never
-// edits nginx files (L-05); its deploy hook reloads nginx after every renewal. Without an
-// email it registers without one (L-04).
+// edits nginx files; its deploy hook reloads nginx after every renewal. Without an
+// email it registers without one.
 func (n *Nginx) EnableTLS(ctx context.Context, site Site, email string) error {
 	var cmd strings.Builder
 	cmd.WriteString("certbot certonly --webroot -w " + acmeWebroot +

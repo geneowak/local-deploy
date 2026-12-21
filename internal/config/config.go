@@ -317,7 +317,7 @@ func (c *Config) AllDomains() []string {
 
 // SanitizeDomain converts a domain into the site's name: its directory, Compose project and
 // nginx file names. Dots become underscores, which hostnames never contain, so two domains
-// never share a name (C-03): with dashes, foo-bar.example.com and foo.bar-example.com would.
+// never share a name: with dashes, foo-bar.example.com and foo.bar-example.com would.
 func SanitizeDomain(domain string) string {
 	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(domain)), ".", "_")
 }

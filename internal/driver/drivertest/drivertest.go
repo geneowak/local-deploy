@@ -206,7 +206,7 @@ func checkScaffold(t testing.TB, d *driver.Driver) {
 }
 
 // checkDockerignore scaffolds a project with env files and checks that docker build would
-// not send them, which deploy refuses (C-01).
+// not send them, which deploy refuses.
 func checkDockerignore(t testing.TB, scaffold fs.FS) {
 	dir := t.TempDir()
 	if err := os.CopyFS(dir, scaffold); err != nil {

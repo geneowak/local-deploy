@@ -83,7 +83,7 @@ func Deploy(ctx context.Context, d Deps, s Site, opts DeployOptions) (*State, er
 	}
 	defer held.Release()
 
-	// Conflicts surface now, not after minutes of building and uploading (M-08).
+	// Conflicts surface now, not after minutes of building and uploading.
 	st, err := loadSite(ctx, d.Host, s)
 	if err != nil {
 		return nil, err
@@ -239,7 +239,7 @@ func (r *release) startBacking(ctx context.Context) error {
 }
 
 // runRelease runs DEPLOY_RELEASE_CMD once, in a one-off container of the new image with the
-// staged env, before the new slot starts (Q-07). It is not undone if a later step fails,
+// staged env, before the new slot starts. It is not undone if a later step fails,
 // so migrations must keep working with the live release (expand, then contract).
 func (r *release) runRelease(ctx context.Context) error {
 	cmd := r.s.Config.ReleaseCmd
@@ -352,7 +352,7 @@ func (r *release) cutover(ctx context.Context) error {
 }
 
 // commit makes the release the live one by recording it in state.json, written
-// atomically. This is the point of no return (H-02); followUp then promotes the files.
+// atomically. This is the point of no return; followUp then promotes the files.
 func (r *release) commit(ctx context.Context) error {
 	cfg, st := r.s.Config, r.state
 	next := *st
@@ -410,7 +410,7 @@ func promoteCmd(siteDir string) string {
 // followUp runs the steps after the commit: the staged files become the live ones,
 // sidecars move to the new image, the previous slot is stopped (or removed when rollback
 // is off), old images are pruned and, if asked, HTTPS is enabled. Failures do not undo
-// the release; they are reported with a command to retry each (L-08).
+// the release; they are reported with a command to retry each.
 func (r *release) followUp(ctx context.Context) error {
 	con, cfg, st, h := r.d.Console, r.s.Config, r.state, r.d.Host
 	siteDir := r.s.dir()
@@ -485,7 +485,7 @@ func mergeSharedEnv(ctx context.Context, h Host, s Site) (config.MergeResult, er
 }
 
 // checkEnv validates the merged runtime env with the driver, so a key kept only in the
-// server's shared/.env satisfies RequiredEnv (CI-04), and prints the driver's warnings.
+// server's shared/.env satisfies RequiredEnv, and prints the driver's warnings.
 func checkEnv(con *ui.Console, s Site, env map[string]string) error {
 	warnings, err := s.Driver.Validate(env)
 	if err != nil {

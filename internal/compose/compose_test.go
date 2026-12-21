@@ -266,7 +266,7 @@ services:
 			wantErrSub: "unsafe public port binding on service \"redis\"",
 		},
 		{
-			name: "allows IPv6 loopback ports (L-09)",
+			name: "allows IPv6 loopback ports",
 			yaml: `
 services:
   app:
@@ -295,7 +295,7 @@ services:
 			wantErrSub: "unsafe public port binding on service \"redis\"",
 		},
 		{
-			name: "rejects container_name on a backing service (L-10)",
+			name: "rejects container_name on a backing service",
 			yaml: `
 services:
   app:

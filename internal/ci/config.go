@@ -18,7 +18,7 @@ type ConfigOptions struct {
 	KeepApp func(key string) bool
 }
 
-// Config reduces the env file's values to the CI config (PLAN-V2 §8.4): the DEPLOY_*
+// Config reduces the env file's values to the CI config: the DEPLOY_*
 // settings without credentials, which CI keeps in secrets of their own, and the app
 // variables that opts.KeepApp keeps. It returns the file and the keys it dropped.
 func Config(values map[string]string, opts ConfigOptions) (content string, dropped []string) {

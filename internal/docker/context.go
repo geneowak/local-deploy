@@ -62,7 +62,7 @@ var ErrSecretsInContext = errors.New("env files would be sent to docker build")
 
 // CheckContext fails with ErrSecretsInContext if any file in contextDir whose name matches
 // one of globs (for example ".env.deploy*") is not excluded by the ignore file. Such files
-// end up in image layers via `COPY . .`, readable by anyone who can pull the image (C-01).
+// end up in image layers via `COPY . .`, readable by anyone who can pull the image.
 func CheckContext(contextDir, dockerfile string, globs ...string) error {
 	var names []string
 	for _, g := range globs {

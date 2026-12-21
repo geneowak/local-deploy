@@ -15,7 +15,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The CI integrations (PLAN-V2 §8.9) are YAML that no Go code reads. These tests parse
+// The CI integrations are YAML that no Go code reads. These tests parse
 // them and check that they agree with each other and with the workflows `ci setup` writes.
 
 func TestActionInputs(t *testing.T) {

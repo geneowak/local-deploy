@@ -1,4 +1,4 @@
-// Package ci is the CI side of local-deploy (PLAN-V2 §8.5): deploy keys restricted to one
+// Package ci is the CI side of local-deploy: deploy keys restricted to one
 // site, the secrets a pipeline needs, and the workflow files that use them. It does not
 // connect anywhere: callers read and write the server's authorized_keys and run gh or glab.
 package ci

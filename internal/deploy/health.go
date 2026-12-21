@@ -20,7 +20,7 @@ type PollOptions struct {
 	Interval     time.Duration
 	Timeout      time.Duration
 	// Alive, if set, runs after each failed probe; an error ends polling at once, so a
-	// container that crashed fails the deploy without waiting for Timeout (H-10).
+	// container that crashed fails the deploy without waiting for Timeout.
 	Alive func(context.Context) error
 }
 

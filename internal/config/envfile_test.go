@@ -127,7 +127,7 @@ func TestMergeServerEnv_NeverDeletesAndAppliesHook(t *testing.T) {
 	}
 }
 
-// M-06: DEPLOY_ENV_UNSET deletes server keys, even ones a hook would add back.
+// DEPLOY_ENV_UNSET deletes server keys, even ones a hook would add back.
 func TestMergeServerEnv_Unset(t *testing.T) {
 	existing := map[string]string{"OLD_SECRET": "leaked", "APP_PREVIOUS_KEYS": "base64:compromised=", "KEEP": "1", "APP_KEY": "base64:a="}
 	incoming := map[string]string{"APP_KEY": "base64:b="}

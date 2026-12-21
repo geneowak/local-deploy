@@ -227,7 +227,7 @@ func (inv *invocation) ciConfig(s deploy.Site, ready *deploy.CIReadiness, set ma
 	return content, nil
 }
 
-// secretScope resolves --secret-scope auto (Q-29): GitHub Environments for public
+// secretScope resolves --secret-scope auto: GitHub Environments for public
 // repositories, and for private ones that already have the environment. Environments on
 // private repositories need a paid plan, so otherwise the secrets get a suffix instead.
 func (inv *invocation) secretScope(ctx context.Context, flag, env string) string {

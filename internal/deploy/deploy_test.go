@@ -263,7 +263,7 @@ func TestCheck_NeedsDockerAccess(t *testing.T) {
 	}
 }
 
-// CI-10: cache flags reach docker build, and a build for another architecture warns and,
+// Cache flags reach docker build, and a build for another architecture warns and,
 // if it fails, says how to set up emulation.
 func TestDeploy_BuildCacheAndEmulation(t *testing.T) {
 	e := newEnv()

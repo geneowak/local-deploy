@@ -20,8 +20,8 @@ var ErrAborted = errors.New("aborted")
 var ErrNotInteractive = errors.New("input needed but not running interactively")
 
 // Prompter asks the user questions. It reads all answers through one buffered reader, so
-// consecutive prompts never lose input (M-11), and writes prompts to its own writer,
-// normally stderr, so they never mix with command output (M-12).
+// consecutive prompts never lose input, and writes prompts to its own writer,
+// normally stderr, so they never mix with command output.
 type Prompter struct {
 	mu          sync.Mutex
 	in          *bufio.Reader

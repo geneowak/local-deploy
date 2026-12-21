@@ -10,7 +10,7 @@ var allProfiles = []string{string(Blue), string(Green), "sidecars"}
 
 // The live files and the staged files of a release in progress, relative to the site
 // directory. A release writes only staged files and promotes them after it has committed,
-// so a failed release never changes what the live containers would load (H-03).
+// so a failed release never changes what the live containers would load.
 const (
 	liveComposeFile = "docker-compose.yml"
 	liveEnvFile     = "shared/.env"
@@ -23,7 +23,7 @@ const (
 )
 
 // composeCmd builds `docker compose` command lines for a site. It is the only place they
-// are built, so every command uses the same directory, files and image variable (G-07).
+// are built, so every command uses the same directory, files and image variable.
 type composeCmd struct {
 	dir      string // site directory on the host
 	file     string // compose file; "" means the live docker-compose.yml

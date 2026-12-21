@@ -13,7 +13,7 @@ import (
 )
 
 // applySSHConfig fills in what the env file leaves to the ~/.ssh/config entry for
-// DEPLOY_HOST (Q-09): HostName, Port, IdentityFile and one ProxyJump hop. DEPLOY_* values
+// DEPLOY_HOST: HostName, Port, IdentityFile and one ProxyJump hop. DEPLOY_* values
 // win. DEPLOY_USER is required, so the file's User only applies to the jump host. file ""
 // skips the file. An unreadable file gives a warning and is skipped.
 func applySSHConfig(cfg *Config, file string) (warning string, err error) {

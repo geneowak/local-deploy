@@ -71,8 +71,8 @@ type State struct {
 	ActiveImage     string     `json:"active_image"`
 	PreviousSlot    Slot       `json:"previous_slot"`
 	PreviousImage   string     `json:"previous_image"`
-	Sidecars        []string   `json:"sidecars,omitempty"` // services running the app image (M-14)
-	Release         *Release   `json:"release,omitempty"`  // how the active release was deployed (CI-08)
+	Sidecars        []string   `json:"sidecars,omitempty"` // services running the app image
+	Release         *Release   `json:"release,omitempty"`  // how the active release was deployed
 	PreviousRelease *Release   `json:"previous_release,omitempty"`
 	SSLEnabled      bool       `json:"ssl_enabled"`
 	UpdatedAt       time.Time  `json:"updated_at"`
@@ -138,7 +138,7 @@ func SaveState(ctx context.Context, h Host, siteDir string, st *State) error {
 }
 
 // loadSite loads the site's state and checks that it belongs to this env file: the same
-// domain (C-03) and the same app driver (H-08). A site without state needs `init` (Q-17).
+// domain and the same app driver. A site without state needs `init`.
 // These failures are marked ErrPreflight.
 func loadSite(ctx context.Context, h Host, s Site) (*State, error) {
 	st, err := LoadState(ctx, h, s.dir())
@@ -169,7 +169,7 @@ func (st *State) belongsTo(s Site) error {
 const stateMarker = "---local-deploy-state--- "
 
 // peerStates loads the state of every other site under deployPath. An unreadable peer is
-// an error: skipping it would treat its ports and domains as free (M-13).
+// an error: skipping it would treat its ports and domains as free.
 func peerStates(ctx context.Context, h Host, deployPath, self string) ([]State, error) {
 	cmd := fmt.Sprintf(`for f in %s/*/state.json; do [ -f "$f" ] && printf '\n%s%%s\n' "$f" && cat "$f"; done; true`,
 		quote(deployPath), stateMarker)
@@ -193,7 +193,7 @@ func peerStates(ctx context.Context, h Host, deployPath, self string) ([]State, 
 }
 
 // checkPeers applies the host-wide rules against the other sites: one web server and one
-// deploy user per host (Q-18), and no domain served twice. It returns the ports the other
+// deploy user per host, and no domain served twice. It returns the ports the other
 // sites claim, with the domain claiming each.
 func checkPeers(ctx context.Context, h Host, cfg *config.Config) (map[int]string, error) {
 	peers, err := peerStates(ctx, h, cfg.DeployPath, cfg.SanitizedDomain)
@@ -233,7 +233,7 @@ func checkPeers(ctx context.Context, h Host, cfg *config.Config) (map[int]string
 // allocatePorts returns the site's blue and green host ports. Explicit
 // DEPLOY_BLUE_PORT/DEPLOY_GREEN_PORT win; otherwise the site keeps the ports in its state,
 // or gets the lowest free pair from 8080/8081 that no other site claims and no process
-// listens on. Callers hold the host's ports lock (M-07).
+// listens on. Callers hold the host's ports lock.
 func allocatePorts(ctx context.Context, h Host, cfg *config.Config, existing *State, claimed map[int]string) (blue, green int, err error) {
 	listening, err := listeningPorts(ctx, h)
 	if err != nil {
@@ -274,7 +274,7 @@ func allocatePorts(ctx context.Context, h Host, cfg *config.Config, existing *St
 	return 0, 0, fmt.Errorf("no free blue/green port pair between %d and %d", portRangeStart, portRangeEnd+1)
 }
 
-// checkPorts verifies, before a deploy builds anything (M-08), that the site's ports in
+// checkPorts verifies, before a deploy builds anything, that the site's ports in
 // state are still its own and match the env file.
 func checkPorts(cfg *config.Config, st *State, claimed map[int]string) error {
 	if (cfg.BluePort != 0 || cfg.GreenPort != 0) && (cfg.BluePort != st.BluePort || cfg.GreenPort != st.GreenPort) {

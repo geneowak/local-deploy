@@ -27,7 +27,7 @@ const (
 	defaultPort    = 22
 	defaultTimeout = 15 * time.Second
 	// keepAliveInterval keeps idle connections open through NAT and firewalls, for example
-	// while a long local build runs and the lock session sits idle (M-02).
+	// while a long local build runs and the lock session sits idle.
 	keepAliveInterval = 15 * time.Second
 )
 

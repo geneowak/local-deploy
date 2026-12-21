@@ -283,7 +283,7 @@ func testNginxRemove(t *testing.T, shell string) {
 	}
 }
 
-// H-04: paths are created one component at a time, never through a symlink, and only the
+// Paths are created one component at a time, never through a symlink, and only the
 // final path is given to the container user.
 func TestPreparePath(t *testing.T) { forEachShell(t, testPreparePath) }
 

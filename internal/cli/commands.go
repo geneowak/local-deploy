@@ -158,7 +158,7 @@ func releaseVersion(info *debug.BuildInfo) string {
 }
 
 // versionString describes the build: the release version, or the module version for
-// `go install` builds, plus the VCS revision when known (L-11).
+// `go install` builds, plus the VCS revision when known.
 func versionString(info *debug.BuildInfo) string {
 	v, rev, dirty := version, "", false
 	if info != nil {

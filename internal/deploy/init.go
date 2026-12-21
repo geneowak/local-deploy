@@ -100,7 +100,7 @@ func Init(ctx context.Context, d Deps, s Site, opts InitOptions) error {
 	siteDir := s.dir()
 	con.Stepf("Creating %s", siteDir)
 	// The deploy user owns the site directory (the lock created it). Root is used only to
-	// hand the driver's data paths to the container user, never recursively (H-04).
+	// hand the driver's data paths to the container user, never recursively.
 	if _, err := h.Run(ctx, fmt.Sprintf("mkdir -p %[1]s/shared %[1]s/data && chmod 0700 %[1]s/shared", quote(siteDir))); err != nil {
 		return fmt.Errorf("create site directories: %w", err)
 	}
@@ -126,7 +126,7 @@ func Init(ctx context.Context, d Deps, s Site, opts InitOptions) error {
 
 // saveSiteState allocates the site's ports and writes its state, keeping the live release
 // of an existing site. It holds the host's ports lock, so two sites set up at the same time
-// never get the same ports (M-07).
+// never get the same ports.
 func saveSiteState(ctx context.Context, d Deps, s Site, existing *State) (*State, error) {
 	cfg, h := s.Config, d.Host
 	ports, err := h.Lock(ctx, path.Join(cfg.DeployPath, ".ports.lock"), portsLockWait)
@@ -179,7 +179,7 @@ func saveSiteState(ctx context.Context, d Deps, s Site, existing *State) (*State
 }
 
 // deployGroup owns DEPLOY_PATH, so the deploy user creates site directories and lock files
-// without root (Q-18).
+// without root.
 const deployGroup = "local-deploy"
 
 // prepareDeployPath creates DEPLOY_PATH for the deploy group and registers it in the
@@ -198,8 +198,8 @@ func prepareDeployPath(ctx context.Context, h Host, cfg *config.Config) error {
 	return nil
 }
 
-// installDocker installs Docker Engine and the Compose plugin from Docker's apt repository
-// (M-09), unless both are already there, and adds the deploy user to the docker group.
+// installDocker installs Docker Engine and the Compose plugin from Docker's apt repository,
+// unless both are already there, and adds the deploy user to the docker group.
 func installDocker(ctx context.Context, h Host, user string) error {
 	repo := strings.Join([]string{
 		". /etc/os-release",

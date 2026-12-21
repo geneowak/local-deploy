@@ -38,7 +38,7 @@ func SSL(ctx context.Context, d Deps, s Site, opts SSLOptions) error {
 		return err
 	}
 	defer held.Release()
-	if st, err = loadSite(ctx, d.Host, s); err != nil { // reread under the lock (H-07)
+	if st, err = loadSite(ctx, d.Host, s); err != nil { // reread under the lock
 		return err
 	}
 	return enableTLS(ctx, d, s, st)

@@ -9,7 +9,7 @@ import (
 	"github.com/geneowak/local-deploy/internal/deploy"
 )
 
-// CI-08: a release records where it came from, in its image tag, state.json and the
+// A release records where it came from, in its image tag, state.json and the
 // site's history, and status shows them.
 func TestTraceability(t *testing.T) {
 	e := newEnv()

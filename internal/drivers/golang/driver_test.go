@@ -15,7 +15,7 @@ func TestDriver(t *testing.T) { drivertest.Run(t, &golang.Driver) }
 const dockerfile = "FROM golang\nARG VERSION\nARG COMMIT_SHA\nARG BUILD_TIME\nARG BUILD_FLAVOR\n"
 
 func TestBuildArgs_VersionAndCommit(t *testing.T) {
-	// Outside a git repository the commit is "unknown", and BUILD_TIME is never invented (L-06).
+	// Outside a git repository the commit is "unknown", and BUILD_TIME is never invented.
 	args, _, err := golang.Driver.BuildArgs(t.Context(), t.TempDir(), map[string]string{"BUILD_FLAVOR": "lite"}, nil, dockerfile)
 	if err != nil {
 		t.Fatal(err)

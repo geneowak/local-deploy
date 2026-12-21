@@ -10,7 +10,7 @@ import (
 )
 
 func TestPrompter_SharesOneReader(t *testing.T) {
-	// Several answers arrive in one read; a fresh reader per prompt would drop the rest (M-11).
+	// Several answers arrive in one read; a fresh reader per prompt would drop the rest.
 	var out bytes.Buffer
 	p := ui.NewPrompter(strings.NewReader("yes\nexample.com\nhunter2\r\nNo\n"), &out, true)
 

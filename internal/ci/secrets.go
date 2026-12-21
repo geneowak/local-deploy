@@ -12,7 +12,7 @@ const (
 	GitLab = "gitlab"
 )
 
-// Secret scopes on GitHub (Q-29). GitLab always scopes variables to the environment.
+// Secret scopes on GitHub. GitLab always scopes variables to the environment.
 const (
 	// ScopeEnvironment stores secrets in a GitHub Environment named after the environment:
 	// public repositories, or private ones on paid plans.
@@ -135,7 +135,7 @@ func (s Setup) CreateEnvironmentCommand() Command {
 	return Command{Name: "gh", Args: []string{"api", "--silent", "-X", "PUT", fmt.Sprintf("repos/{owner}/{repo}/environments/%s", s.Env)}}
 }
 
-// RepositoryScopeCaveats are printed whenever repository-scoped secrets are chosen (§8.10).
+// RepositoryScopeCaveats are printed whenever repository-scoped secrets are chosen.
 var RepositoryScopeCaveats = []string{
 	"Every repository secret reaches any workflow run that someone with write access starts, on any branch: they can read these production credentials by pushing a workflow that prints them. Pull requests from forks get no secrets.",
 	"Nothing enforces the `if:` conditions of the generated jobs: there is no approval gate and no branch or tag restriction.",

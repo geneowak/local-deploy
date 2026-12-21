@@ -133,7 +133,7 @@ type invocation struct {
 	ciReport *ciReport            // the outcome of a ci command
 
 	con    *ui.Console
-	prompt *ui.Prompter // the only reader of In, so piped answers are never lost (M-11)
+	prompt *ui.Prompter // the only reader of In, so piped answers are never lost
 }
 
 // start applies the global flags; it runs before every command.

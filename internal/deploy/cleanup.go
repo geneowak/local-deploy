@@ -80,7 +80,7 @@ func checkDestroyed(ctx context.Context, d Deps, s Site) error {
 	if st == nil {
 		return blocked("no site state in %s", s.dir())
 	}
-	// Never delete a directory that belongs to another domain (C-03).
+	// Never delete a directory that belongs to another domain.
 	if err := st.belongsTo(s); err != nil {
 		return err
 	}

@@ -11,7 +11,7 @@ import (
 	"github.com/geneowak/local-deploy/internal/ui"
 )
 
-// Q-17: deploy needs init, and says so before building anything.
+// Deploy needs init, and says so before building anything.
 func TestDeploy_RequiresInit(t *testing.T) {
 	s := scaffoldSite(t, "spa")
 	e := newEnv()
@@ -24,7 +24,7 @@ func TestDeploy_RequiresInit(t *testing.T) {
 	}
 }
 
-// H-08: commands refuse a site set up for another driver; init switches it after asking.
+// Commands refuse a site set up for another driver; init switches it after asking.
 func TestAppTypeMismatch(t *testing.T) {
 	s := scaffoldSite(t, "spa")
 	e := newEnv()
@@ -54,7 +54,7 @@ func TestAppTypeMismatch(t *testing.T) {
 	}
 }
 
-// C-03: a site directory holding another domain's state is never touched.
+// A site directory holding another domain's state is never touched.
 func TestForeignStateIsRefused(t *testing.T) {
 	s := scaffoldSite(t, "spa")
 	e := newEnv()
@@ -150,7 +150,7 @@ func TestInit_InstallsHelper(t *testing.T) {
 			if !strings.Contains(sudo, "grep -qxF -- '/opt/deployments' /etc/local-deploy/deploy-paths || printf '%s\\n' '/opt/deployments' >> /etc/local-deploy/deploy-paths") {
 				t.Fatalf("DEPLOY_PATH not registered:\n%s", sudo)
 			}
-			// Docker comes from Docker's apt repository, not a piped install script (M-09).
+			// Docker comes from Docker's apt repository, not a piped install script.
 			if !strings.Contains(sudo, "https://download.docker.com/linux/$ID") || strings.Contains(sudo, "get.docker.com") {
 				t.Fatal("init does not install Docker from the apt repository")
 			}

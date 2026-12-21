@@ -23,7 +23,7 @@ var ErrLockHeld = errors.New("another local-deploy operation is running for this
 var ErrLockLost = errors.New("lost the remote lock")
 
 // lockBusyExit is the exit code flock uses when the lock is held (-E), so it differs from
-// other failures such as a directory that cannot be created (M-01).
+// other failures such as a directory that cannot be created.
 const lockBusyExit = 75
 
 // Lock is a remote `flock` held by an open SSH session. The kernel releases it when the

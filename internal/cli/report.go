@@ -16,7 +16,7 @@ import (
 // The others print text that is their result.
 var jsonCommands = []string{"check", "init", "deploy", "status", "rollback", "ssl", "destroy", "cleanup", "ci setup", "ci rotate", "ci list", "ci revoke"}
 
-// result is what a command reports when it ends (CI-09). --output json prints it on
+// result is what a command reports when it ends. --output json prints it on
 // stdout; in GitHub Actions it is also the job summary.
 type result struct {
 	Command    string               `json:"command"`

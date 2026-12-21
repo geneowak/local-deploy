@@ -123,7 +123,8 @@ func startServer(t *testing.T) *testServer {
 	}
 	cfg.AddHostKey(hostSigner)
 	// A second host key, which clients prefer over Ed25519. Tests pin only hostSigner, as
-	// OpenSSH records only the negotiated key, so they cover H-06.
+	// OpenSSH records only the negotiated key, so they check that the client asks for the
+	// pinned key's algorithm rather than failing on the key it prefers.
 	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)

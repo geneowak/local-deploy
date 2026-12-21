@@ -170,7 +170,7 @@ func TestNginx_ApplySite(t *testing.T) {
 	if a.name != helper.NginxApply || !slices.Equal(a.args, siteArgs) {
 		t.Fatalf("action %+v", a)
 	}
-	// H-09: content travels on stdin, never in a command line.
+	// Content travels on stdin, never in a command line.
 	got := files(t, a.stdin)
 	if !strings.HasPrefix(got["upstream"], "upstream example_com-backend") || !strings.Contains(got["site"], "names=example.com") {
 		t.Fatalf("files sent: %v", got)

@@ -35,7 +35,7 @@ func TestCIProvider(t *testing.T) {
 	}
 }
 
-// The CI rules of PLAN-V2 §8.6, checked through Main, so each case also checks its exit code.
+// The CI rules, checked through Main, so each case also checks its exit code.
 func TestCIRules(t *testing.T) {
 	dir := project(t, "spa", "production")
 	ci := map[string]string{"GITHUB_ACTIONS": "true", "DEPLOY_SSH_KNOWN_HOSTS": pinnedHost}

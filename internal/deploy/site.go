@@ -98,7 +98,7 @@ type Site struct {
 
 // NewSite returns the Site for a loaded env file. The driver's nginx templates are overlaid
 // with the files in the project's DEPLOY_NGINX_TEMPLATE_DIR, if it exists, so every command
-// renders the same configuration (M-03).
+// renders the same configuration.
 func NewSite(d *driver.Driver, cfg *config.Config, appEnv map[string]string, project string) Site {
 	s := Site{Driver: d, Config: cfg, AppEnv: appEnv, Project: project, Templates: d.Templates}
 	if project != "" {
@@ -200,7 +200,7 @@ func hostPaths(d *driver.Driver, bindSources []string) []driver.Path {
 }
 
 // preparePaths creates paths under the site's data/ with the helper's prepare-path action,
-// which gives each one, not its contents, to the container user (H-04) and refuses
+// which gives each one, not its contents, to the container user and refuses
 // symlinks. Parent directories that do not exist yet are created owned by root; drivers
 // list the directories the container writes into.
 func preparePaths(ctx context.Context, h Host, cfg *config.Config, paths []driver.Path) error {

@@ -152,7 +152,7 @@ func ValidateBytes(ctx context.Context, data []byte, opts ValidationOptions) (In
 
 		if name != "app" {
 			// Container names are global on the host: a fixed name collides with other sites
-			// and with the next release of this one (L-10).
+			// and with the next release of this one.
 			if svc.ContainerName != "" {
 				return Inspection{}, fmt.Errorf("service %q sets container_name %q: remove it; compose names containers per site", name, svc.ContainerName)
 			}
@@ -196,7 +196,7 @@ func ValidateBytes(ctx context.Context, data []byte, opts ValidationOptions) (In
 func checkServicePortsSafe(serviceName string, ports []types.ServicePortConfig) error {
 	for _, p := range ports {
 		hostIP := strings.Trim(strings.TrimSpace(p.HostIP), "[]")
-		if hostIP == "127.0.0.1" || hostIP == "::1" { // loopback only (L-09)
+		if hostIP == "127.0.0.1" || hostIP == "::1" { // loopback only
 			continue
 		}
 		shownIP := hostIP

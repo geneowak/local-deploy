@@ -94,7 +94,7 @@ func TestAllocatePorts(t *testing.T) {
 }
 
 // A peer whose state cannot be read must block allocation: skipping it would hand out its
-// ports and domains again (M-13).
+// ports and domains again.
 func TestAllocatePorts_UnreadablePeer(t *testing.T) {
 	h := newFakeHost()
 	h.files["/opt/deployments/broken_com/state.json"] = "{"

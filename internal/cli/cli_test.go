@@ -340,7 +340,7 @@ func TestPrompts(t *testing.T) {
 		t.Fatalf("declined deploy = %v", err)
 	}
 	if !strings.Contains(ta.err.String(), "Deploy spa to app.production.example.com") || ta.out.Len() != 0 {
-		t.Fatalf("the prompt must go to stderr only (M-12):\nstdout: %q\nstderr: %q", ta.out.String(), ta.err.String())
+		t.Fatalf("the prompt must go to stderr only:\nstdout: %q\nstderr: %q", ta.out.String(), ta.err.String())
 	}
 
 	for _, args := range [][]string{{"deploy", "--no-tty"}, {"rollback"}} {

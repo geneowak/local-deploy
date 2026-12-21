@@ -44,7 +44,7 @@ func FuzzParseEnvBytes(f *testing.F) {
 }
 
 // FuzzSanitizeDomain checks that every valid domain becomes a safe single path segment and
-// compose project name, and that two different domains never get the same name (C-03).
+// compose project name, and that two different domains never get the same name.
 func FuzzSanitizeDomain(f *testing.F) {
 	f.Add("foo-bar.example.com", "foo.bar-example.com")
 	f.Add("example.com", "EXAMPLE.com")
