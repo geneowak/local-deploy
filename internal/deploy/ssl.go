@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/geneowak/local-deploy/internal/ui"
 )
@@ -23,7 +24,11 @@ func SSL(ctx context.Context, d Deps, s Site, opts SSLOptions) error {
 	if st.Status != StatusActive || st.ActivePort() == 0 {
 		return ui.WithHint(fmt.Errorf("%s has no active release", cfg.Domain), "run `local-deploy deploy` before `ssl`")
 	}
-	question := fmt.Sprintf("Request a Let's Encrypt certificate for %s (email %s)?", cfg.Domain, cfg.SSLEmail)
+	account := "no account email"
+	if cfg.SSLEmail != "" {
+		account = "account email " + cfg.SSLEmail
+	}
+	question := fmt.Sprintf("Request a Let's Encrypt certificate for %s (%s)?", strings.Join(cfg.AllDomains(), ", "), account)
 	if err := confirm(d, opts.Force, question); err != nil {
 		return err
 	}

@@ -88,7 +88,7 @@ func TestMergeServerEnv_NeverDeletesAndAppliesHook(t *testing.T) {
 		return []string{"Rotated previous APP_KEY into APP_PREVIOUS_KEYS"}
 	}
 
-	res := MergeServerEnv(existing, incoming, hook)
+	res := MergeServerEnv(existing, incoming, hook, nil)
 
 	if _, ok := res.Merged["DEPLOY_SHOULD_STRIP1"]; ok {
 		t.Fatal("DEPLOY_SHOULD_STRIP1 was not stripped")
@@ -124,6 +124,26 @@ func TestMergeServerEnv_NeverDeletesAndAppliesHook(t *testing.T) {
 	}
 	if !slices.Equal(res.Unchanged, []string{"UNCHANGED_VAR"}) {
 		t.Fatalf("Unchanged = %v, want [UNCHANGED_VAR]", res.Unchanged)
+	}
+}
+
+// M-06: DEPLOY_ENV_UNSET deletes server keys, even ones a hook would add back.
+func TestMergeServerEnv_Unset(t *testing.T) {
+	existing := map[string]string{"OLD_SECRET": "leaked", "APP_PREVIOUS_KEYS": "base64:compromised=", "KEEP": "1", "APP_KEY": "base64:a="}
+	incoming := map[string]string{"APP_KEY": "base64:b="}
+	hook := func(previous, merged map[string]string) []string {
+		merged["APP_PREVIOUS_KEYS"] = previous["APP_KEY"]
+		return nil
+	}
+	res := MergeServerEnv(existing, incoming, hook, []string{"OLD_SECRET", "APP_PREVIOUS_KEYS", "NEVER_SET"})
+	if _, ok := res.Merged["OLD_SECRET"]; ok {
+		t.Fatal("OLD_SECRET was kept")
+	}
+	if _, ok := res.Merged["APP_PREVIOUS_KEYS"]; ok {
+		t.Fatal("the hook brought back an unset key")
+	}
+	if !slices.Equal(res.Removed, []string{"OLD_SECRET", "APP_PREVIOUS_KEYS"}) || !slices.Equal(res.Retained, []string{"KEEP"}) {
+		t.Fatalf("Removed = %v, Retained = %v", res.Removed, res.Retained)
 	}
 }
 

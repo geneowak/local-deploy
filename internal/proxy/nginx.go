@@ -143,6 +143,8 @@ server {
 const (
 	sharedConfigPath = "/etc/nginx/conf.d/00-local-deploy.conf"
 	defaultCertDir   = "/etc/nginx/local-deploy"
+	// acmeWebroot serves /.well-known/acme-challenge/ in every site's port 80 server.
+	acmeWebroot = "/var/www/html"
 )
 
 // Install installs nginx and certbot when missing, replaces the distribution's default
@@ -151,8 +153,8 @@ func (n *Nginx) Install(ctx context.Context) error {
 	script := strings.Join([]string{
 		"export DEBIAN_FRONTEND=noninteractive",
 		"if ! command -v nginx >/dev/null 2>&1 || ! command -v certbot >/dev/null 2>&1 || ! command -v openssl >/dev/null 2>&1; then " +
-			"apt-get update -qq && apt-get install -y -qq nginx certbot python3-certbot-nginx openssl; fi",
-		"mkdir -p /var/www/html/.well-known/acme-challenge " + defaultCertDir,
+			"apt-get update -qq && apt-get install -y -qq nginx certbot openssl; fi",
+		"mkdir -p " + acmeWebroot + "/.well-known/acme-challenge " + defaultCertDir,
 		fmt.Sprintf("if [ ! -f %[1]s/default.crt ]; then openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -subj /CN=local-deploy-default "+
 			"-keyout %[1]s/default.key -out %[1]s/default.crt 2>/dev/null && chmod 600 %[1]s/default.key; fi", defaultCertDir),
 		"rm -f /etc/nginx/sites-enabled/default",
@@ -210,9 +212,18 @@ func (n *Nginx) apply(ctx context.Context, site Site, upstream, siteFile string)
 }
 
 // EnableTLS runs certbot for the domain and its aliases, then applies the HTTPS site file.
+// Certbot answers the HTTP challenge from the webroot the site templates serve, so it never
+// edits nginx files (L-05); its deploy hook reloads nginx after every renewal. Without an
+// email it registers without one (L-04).
 func (n *Nginx) EnableTLS(ctx context.Context, site Site, email string) error {
 	var cmd strings.Builder
-	cmd.WriteString("certbot certonly --nginx --non-interactive --agree-tos --keep-until-expiring --expand --email " + quote(email))
+	cmd.WriteString("certbot certonly --webroot -w " + acmeWebroot +
+		" --non-interactive --agree-tos --keep-until-expiring --expand --deploy-hook 'systemctl reload nginx'")
+	if email != "" {
+		cmd.WriteString(" --email " + quote(email))
+	} else {
+		cmd.WriteString(" --register-unsafely-without-email")
+	}
 	for _, d := range append([]string{site.Domain}, site.Aliases...) {
 		cmd.WriteString(" -d " + quote(d))
 	}

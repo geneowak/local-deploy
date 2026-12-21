@@ -63,7 +63,7 @@ type Proxy interface {
 	// SwitchUpstream points the site's upstream at site.Port and reloads the proxy.
 	SwitchUpstream(ctx context.Context, site Site) error
 	// EnableTLS obtains or renews a certificate for the site's domains, then applies
-	// the HTTPS site configuration.
+	// the HTTPS site configuration. email may be empty.
 	EnableTLS(ctx context.Context, site Site, email string) error
 	// RemoveSite removes the site's files and reloads the proxy. Certificates are kept.
 	RemoveSite(ctx context.Context, site Site) error

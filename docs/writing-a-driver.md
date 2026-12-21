@@ -91,7 +91,7 @@ What each field means:
 | `Defaults` | Values used when the env file leaves the matching `DEPLOY_*` setting unset. The UID and GID must match the scaffold Dockerfile's `USER`, and must not be 0. `ReleaseCommand` runs once per release before the new slot starts, typically migrations (`DEPLOY_RELEASE_CMD`); do not run migrations in the container's entrypoint, where every slot and sidecar would run them. |
 | `Rollback` | `RollbackAllowed` for stateless apps; `RollbackGuarded` when releases may migrate a database (users opt in with `DEPLOY_DISABLE_ROLLBACK=false` and `--force`); `RollbackForbidden` when going back is never safe. `Reason` is required unless allowed, and is shown when a rollback is blocked. |
 | `BuildArgPrefixes` | Env keys starting with these become `--build-arg`s, for example `VITE_`. Each such key needs an `ARG` in the Dockerfile, or the deploy stops. Build args end up in the image, so never use a prefix that could hold secrets. |
-| `RequiredEnv` | Runtime keys that must be set and non-empty. |
+| `RequiredEnv` | Runtime keys that must be set and non-empty, in the env file or already in the server's `shared/.env`. |
 | `Paths` | Files and directories created under the site's `data/` before the app starts, owned by the container user. The privileged helper creates them one component at a time and refuses symlinks. Ownership is not recursive: list each directory the app writes into. |
 | `Templates` | The three nginx templates. Users can override any of them in `.deploy/nginx/`. |
 | `Scaffold` | The files `setup` writes into a project. |
@@ -154,8 +154,9 @@ The templates are Go `text/template` files rendered with `missingkey=error`. The
   Deploys rewrite only this file to switch traffic.
 - For WebSockets, set `proxy_set_header Connection $local_deploy_connection_upgrade;`. `init` defines this
   variable once per host, because nginx rejects a variable defined twice.
-- `site_http.conf.tmpl` is the HTTP server. It must keep the `/.well-known/acme-challenge/` location so
-  Certbot can issue certificates.
+- `site_http.conf.tmpl` is the HTTP server. It must keep the `/.well-known/acme-challenge/` location
+  (served from `/var/www/html`) so Certbot can issue certificates with `--webroot`. The port 80 server in
+  `site_ssl.conf.tmpl` needs it too, for renewals.
 - `site_ssl.conf.tmpl` is used once a certificate exists, at `/etc/letsencrypt/live/{{.Domain}}/`.
 
 The templates must work on nginx 1.18 (Ubuntu 22.04) through current nginx. For example, use

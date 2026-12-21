@@ -42,6 +42,7 @@ type release struct {
 	slot    Slot // the slot receiving this release
 	image   string
 
+	env      config.MergeResult      // the env file merged into the host's shared/.env
 	compose  compose.TransformResult // the compose file that becomes docker-compose.yml
 	switched bool                    // traffic has moved to slot
 }
@@ -87,8 +88,15 @@ func Deploy(ctx context.Context, d Deps, s Site, opts DeployOptions) error {
 	if err := checkPorts(cfg, st, claimed); err != nil {
 		return err
 	}
+	merged, err := mergeSharedEnv(ctx, d.Host, s)
+	if err != nil {
+		return err
+	}
+	if err := checkEnv(con, s, merged.Merged); err != nil {
+		return err
+	}
 
-	r := &release{d: d, s: s, opts: opts, project: p, lock: held, state: st, slot: st.NextSlot()}
+	r := &release{d: d, s: s, opts: opts, project: p, lock: held, state: st, slot: st.NextSlot(), env: merged}
 	if err := r.build(ctx); err != nil {
 		return err
 	}
@@ -157,11 +165,8 @@ func (r *release) stage(ctx context.Context) error {
 	st.ContainerPort = cfg.ContainerPort
 
 	con.Stepf("Staging shared/.env and the compose file")
-	env, err := mergeSharedEnv(ctx, h, con, r.s)
-	if err != nil {
-		return err
-	}
-	if err := h.WriteFile(ctx, path.Join(siteDir, stagedEnvFile), []byte(env), 0o600); err != nil {
+	reportMerge(con, r.env)
+	if err := h.WriteFile(ctx, path.Join(siteDir, stagedEnvFile), []byte(config.FormatEnvFile(r.env.Merged)), 0o600); err != nil {
 		return err
 	}
 
@@ -174,6 +179,7 @@ func (r *release) stage(ctx context.Context) error {
 		AppEnv:           r.s.AppEnv,
 		AllowPublicPorts: r.opts.AllowPublicPorts,
 	}
+	var err error
 	if r.compose, err = compose.Transform(ctx, r.project.compose, opts); err != nil {
 		return err
 	}
@@ -437,37 +443,53 @@ func (r *release) followUp(ctx context.Context) error {
 	return nil
 }
 
-// mergeSharedEnv merges the env file's app variables into the host's shared/.env and
-// returns the result; it writes nothing. Keys that exist only on the host are kept; the
-// driver's MergeEnv hook may adjust the result. Only key names are printed.
-func mergeSharedEnv(ctx context.Context, h Host, con *ui.Console, s Site) (string, error) {
-	name := path.Join(s.dir(), liveEnvFile)
+// mergeSharedEnv merges the env file's app variables into the host's shared/.env, without
+// writing anything. Keys that exist only on the host are kept, DEPLOY_ENV_UNSET keys are
+// removed, and the driver's MergeEnv hook may adjust the result.
+func mergeSharedEnv(ctx context.Context, h Host, s Site) (config.MergeResult, error) {
 	existing := map[string]string{}
-	raw, err := h.ReadFile(ctx, name)
+	raw, err := h.ReadFile(ctx, path.Join(s.dir(), liveEnvFile))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
-		return "", err
+		return config.MergeResult{}, err
 	default:
 		if existing, err = config.ParseEnvBytes(raw); err != nil {
-			return "", fmt.Errorf("parse the host's shared/.env: %w", err)
+			return config.MergeResult{}, fmt.Errorf("parse the host's shared/.env: %w", err)
 		}
 	}
+	return config.MergeServerEnv(existing, s.AppEnv, s.Driver.Hooks.MergeEnv, s.Config.EnvUnset), nil
+}
 
-	merged := config.MergeServerEnv(existing, s.AppEnv, s.Driver.Hooks.MergeEnv)
-	if len(merged.Added) > 0 {
-		con.Infof("Added: %s", strings.Join(merged.Added, ", "))
+// checkEnv validates the merged runtime env with the driver, so a key kept only in the
+// server's shared/.env satisfies RequiredEnv (CI-04), and prints the driver's warnings.
+func checkEnv(con *ui.Console, s Site, env map[string]string) error {
+	warnings, err := s.Driver.Validate(env)
+	if err != nil {
+		return err
 	}
-	if len(merged.Updated) > 0 {
-		con.Infof("Updated: %s", strings.Join(merged.Updated, ", "))
+	for _, w := range warnings {
+		con.Warnf("%s", w)
 	}
-	if len(merged.Retained) > 0 {
-		con.Infof("Kept %d host-only key(s): %s", len(merged.Retained), strings.Join(merged.Retained, ", "))
+	return nil
+}
+
+// reportMerge prints what a deploy changes in shared/.env: key names only.
+func reportMerge(con *ui.Console, m config.MergeResult) {
+	for _, line := range []struct {
+		label string
+		keys  []string
+	}{{"Added", m.Added}, {"Updated", m.Updated}, {"Removed (DEPLOY_ENV_UNSET)", m.Removed}} {
+		if len(line.keys) > 0 {
+			con.Infof("%s: %s", line.label, strings.Join(line.keys, ", "))
+		}
 	}
-	for _, note := range merged.Notes {
+	if len(m.Retained) > 0 {
+		con.Infof("Kept %d host-only key(s): %s", len(m.Retained), strings.Join(m.Retained, ", "))
+	}
+	for _, note := range m.Notes {
 		con.Infof("%s", note)
 	}
-	return config.FormatEnvFile(merged.Merged), nil
 }
 
 func rollbackEnabled(d *driver.Driver, cfg *config.Config) bool {

@@ -80,7 +80,7 @@ func TestParse_DefaultsAndDriverFallbacks(t *testing.T) {
 		Domain: "example.com", SanitizedDomain: "example_com", RedirectAliases: true,
 		Privilege: "auto", DeployPath: "/opt/deployments", Platform: "auto", Dockerfile: "Dockerfile", ComposeFile: "docker-compose.deploy.yml",
 		WebServer: "nginx", NginxTemplateDir: ".deploy/nginx", ClientMaxBodySize: "20m",
-		SSLEmail: "admin@example.com", UFW: true,
+		UFW:           true,
 		ContainerPort: 9000, ContainerUID: 1337, ContainerGID: 1000, StopGracePeriod: time.Minute,
 		HealthPath: "/up", HealthTimeout: 60 * time.Second, HealthInterval: 2 * time.Second, HealthInitialDelay: 3 * time.Second,
 		KeepReleases: 3, DisableRollback: true, TransferMode: "stream",
@@ -170,6 +170,22 @@ func TestParse_EverySetting(t *testing.T) {
 	for _, c := range checks {
 		if !reflect.DeepEqual(c.got, c.want) {
 			t.Errorf("%s = %#v, want %#v", c.name, c.got, c.want)
+		}
+	}
+}
+
+func TestParse_EnvUnset(t *testing.T) {
+	cfg := parse(t, with(required(), "DEPLOY_ENV_UNSET", " OLD_SECRET, LEGACY_URL,OLD_SECRET "), Options{})
+	if !slices.Equal(cfg.EnvUnset, []string{"OLD_SECRET", "LEGACY_URL"}) {
+		t.Fatalf("EnvUnset = %v", cfg.EnvUnset)
+	}
+	for value, want := range map[string]string{
+		"NOT-A-NAME":  "not an app variable name",
+		"DEPLOY_HOST": "not an app variable name",
+		"APP_KEY":     "the env file sets it", // required() sets APP_KEY
+	} {
+		if _, _, err := Parse(with(required(), "DEPLOY_ENV_UNSET", value), Options{LookupEnv: noEnv}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("DEPLOY_ENV_UNSET=%s: %v, want %q", value, err, want)
 		}
 	}
 }

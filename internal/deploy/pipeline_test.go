@@ -216,3 +216,56 @@ func TestDeploy_BackingServices(t *testing.T) {
 		})
 	}
 }
+
+// CI-04: required keys may live only in the server's shared/.env, so CI needs no app secrets.
+func TestDeploy_RequiredKeysFromTheServer(t *testing.T) {
+	e := newEnv()
+	s := liveSite(t, "laravel", e)
+	e.host.serveHealth(t, http.StatusOK)
+	delete(s.AppEnv, "APP_KEY")
+
+	// Missing everywhere: refused before anything is built.
+	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
+	if err == nil || !strings.Contains(err.Error(), "APP_KEY") || !strings.Contains(err.Error(), "shared/.env") {
+		t.Fatalf("Deploy without APP_KEY = %v", err)
+	}
+	if len(e.docker.builds) != 0 {
+		t.Fatal("a deploy missing a required key built an image")
+	}
+	if err := deploy.Check(t.Context(), e.deps(""), s, deploy.CheckOptions{}); err == nil || !strings.Contains(err.Error(), "APP_KEY") {
+		t.Fatalf("Check without APP_KEY = %v", err)
+	}
+
+	// Kept on the server: accepted, and kept.
+	dir := s.Config.AppDeployDir()
+	e.host.files[dir+"/shared/.env"] = "APP_KEY=base64:server_only=\n"
+	if err := deploy.Check(t.Context(), e.deps(""), s, deploy.CheckOptions{}); err != nil {
+		t.Fatalf("Check with APP_KEY on the server: %v", err)
+	}
+	if err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
+		t.Fatalf("Deploy with APP_KEY on the server: %v", err)
+	}
+	if !strings.Contains(e.host.file(dir+"/shared/.env"), "APP_KEY=base64:server_only=") {
+		t.Fatalf("shared/.env lost the server's APP_KEY:\n%s", e.host.file(dir+"/shared/.env"))
+	}
+}
+
+// M-06: DEPLOY_ENV_UNSET deletes keys from the server's shared/.env, printing names only.
+func TestDeploy_EnvUnset(t *testing.T) {
+	e := newEnv()
+	s := liveSite(t, "spa", e)
+	e.host.serveHealth(t, http.StatusOK)
+	dir := s.Config.AppDeployDir()
+	e.host.files[dir+"/shared/.env"] = "OLD_TOKEN=s3cr3t-value\nKEEP=1\n"
+	s.Config.EnvUnset = []string{"OLD_TOKEN"}
+	if err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	if env := e.host.file(dir + "/shared/.env"); strings.Contains(env, "OLD_TOKEN") || !strings.Contains(env, "KEEP=1") {
+		t.Fatalf("shared/.env:\n%s", env)
+	}
+	out := e.out.String()
+	if !strings.Contains(out, "Removed (DEPLOY_ENV_UNSET): OLD_TOKEN") || strings.Contains(out, "s3cr3t-value") {
+		t.Fatalf("output:\n%s", out)
+	}
+}

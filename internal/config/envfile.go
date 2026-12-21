@@ -26,6 +26,7 @@ type MergeResult struct {
 	Updated   []string
 	Retained  []string
 	Unchanged []string
+	Removed   []string // keys deleted because the deploy asked to unset them
 	Notes     []string
 }
 
@@ -76,12 +77,13 @@ func SplitDeployAndAppEnv(all map[string]string) (deployEnv, appEnv map[string]s
 
 // MergeServerEnv merges the local application env into the server's shared/.env:
 //   - new keys are added and changed keys are updated;
-//   - keys that only the server has are kept (never deleted);
+//   - keys that only the server has are kept, unless listed in unset (DEPLOY_ENV_UNSET);
 //   - DEPLOY_* keys are dropped, so tool settings never reach the app;
-//   - hook, if non-nil, then adjusts the result (e.g. Laravel's APP_PREVIOUS_KEYS).
+//   - hook, if non-nil, then adjusts the result (e.g. Laravel's APP_PREVIOUS_KEYS);
+//   - keys in unset are deleted last, so the hook cannot bring them back.
 //
 // The result lists key names only, so it is safe to print.
-func MergeServerEnv(existing, incoming map[string]string, hook MergeHook) MergeResult {
+func MergeServerEnv(existing, incoming map[string]string, hook MergeHook, unset []string) MergeResult {
 	existing, incoming = stripDeployKeys(existing), stripDeployKeys(incoming)
 	merged := maps.Clone(existing)
 	maps.Copy(merged, incoming)
@@ -93,6 +95,12 @@ func MergeServerEnv(existing, incoming map[string]string, hook MergeHook) MergeR
 	}
 
 	res := MergeResult{Merged: merged, Notes: notes}
+	for _, k := range unset {
+		if _, ok := merged[k]; ok {
+			delete(merged, k)
+			res.Removed = append(res.Removed, k)
+		}
+	}
 	for _, k := range slices.Sorted(maps.Keys(merged)) {
 		old, existed := existing[k]
 		_, local := incoming[k]

@@ -222,7 +222,8 @@ func (d *Driver) BuildArgs(ctx context.Context, projectDir string, env map[strin
 	return args, warnings, nil
 }
 
-// Validate checks RequiredEnv and runs the Validate hook.
+// Validate checks RequiredEnv and runs the Validate hook. env is the app's runtime env:
+// the env file merged into the server's shared/.env.
 func (d *Driver) Validate(env map[string]string) ([]string, error) {
 	var missing []string
 	for _, k := range d.RequiredEnv {
@@ -231,7 +232,7 @@ func (d *Driver) Validate(env map[string]string) ([]string, error) {
 		}
 	}
 	if len(missing) > 0 {
-		return nil, fmt.Errorf("%s apps need these keys in the env file: %s", d.Name, strings.Join(missing, ", "))
+		return nil, fmt.Errorf("%s apps need these keys, in the env file or the server's shared/.env: %s", d.Name, strings.Join(missing, ", "))
 	}
 	if d.Hooks.Validate == nil {
 		return nil, nil

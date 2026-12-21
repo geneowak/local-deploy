@@ -29,7 +29,8 @@ type project struct {
 }
 
 // validateProject checks the local files a deploy needs without touching the host: the
-// Dockerfile and its build args, the compose file, the driver's rules and the nginx templates.
+// Dockerfile and its build args, the compose file and the nginx templates. The runtime env
+// is checked against the host's shared/.env too (checkEnv).
 func validateProject(ctx context.Context, con *ui.Console, s Site, allowPublicPorts bool) (project, error) {
 	var p project
 	cfg := s.Config
@@ -61,12 +62,6 @@ func validateProject(ctx context.Context, con *ui.Console, s Site, allowPublicPo
 		return p, err
 	}
 	warnings = append(warnings, p.inspect.Warnings...)
-
-	driverWarnings, err := s.Driver.Validate(s.AppEnv)
-	if err != nil {
-		return p, err
-	}
-	warnings = append(warnings, driverWarnings...)
 
 	if err := proxy.ValidateTemplates(s.proxySite(portRangeStart, false)); err != nil {
 		return p, fmt.Errorf("nginx templates: %w", err)
@@ -162,12 +157,19 @@ func Check(ctx context.Context, d Deps, s Site, opts CheckOptions) error {
 			return err
 		}
 		con.Warnf("%s is not set up yet: `local-deploy init` would use ports %d/%d", cfg.Domain, blue, green)
-		return nil
+		return checkEnv(con, s, config.MergeServerEnv(nil, s.AppEnv, s.Driver.Hooks.MergeEnv, cfg.EnvUnset).Merged)
 	}
 	if state, err = loadSite(ctx, d.Host, s); err != nil {
 		return err
 	}
 	if err := checkPorts(cfg, state, claimed); err != nil {
+		return err
+	}
+	merged, err := mergeSharedEnv(ctx, d.Host, s)
+	if err != nil {
+		return err
+	}
+	if err := checkEnv(con, s, merged.Merged); err != nil {
 		return err
 	}
 	con.Successf("Host ready (blue/green ports %d/%d)", state.BluePort, state.GreenPort)

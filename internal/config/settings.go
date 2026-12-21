@@ -94,6 +94,17 @@ var settings = []setting{
 		set: func(c *Config, v string) error { c.Dockerfile = v; return nil }},
 	{Key: "DEPLOY_COMPOSE_FILE", Default: "docker-compose.deploy.yml", Doc: "Compose file path, relative to the project",
 		set: func(c *Config, v string) error { c.ComposeFile = v; return nil }},
+	{Key: "DEPLOY_ENV_UNSET", Doc: "Comma-separated app env keys that deploys delete from the server's `shared/.env`, for example a retired secret",
+		set: func(c *Config, v string) error {
+			keys, err := list(v, func(s string) error {
+				if !varNameRegex.MatchString(s) || strings.HasPrefix(strings.ToUpper(s), "DEPLOY_") {
+					return fmt.Errorf("%q is not an app variable name", s)
+				}
+				return nil
+			}, nil)
+			c.EnvUnset = keys
+			return err
+		}},
 	{Key: "DEPLOY_BUILD_ARGS", Doc: "Comma-separated env keys passed as `--build-arg`, on top of the driver's prefixes",
 		set: func(c *Config, v string) error {
 			args, err := list(v, func(s string) error {
@@ -123,7 +134,7 @@ var settings = []setting{
 		set: func(c *Config, v string) error { c.NginxTemplateDir = v; return nil }},
 	{Key: "DEPLOY_CLIENT_MAX_BODY_SIZE", DefaultDoc: "driver", Doc: "nginx `client_max_body_size`, e.g. `50m`",
 		set: func(c *Config, v string) error { c.ClientMaxBodySize = v; return nil }},
-	{Key: "DEPLOY_SSL_EMAIL", DefaultDoc: "`admin@<DEPLOY_DOMAIN>`", Doc: "Let's Encrypt account and expiry-notice email",
+	{Key: "DEPLOY_SSL_EMAIL", Doc: "Let's Encrypt account email, for notices about the account; without one, Certbot registers without an email",
 		set: func(c *Config, v string) error { c.SSLEmail = v; return nil }},
 	{Key: "DEPLOY_UFW", Default: "true", Doc: "Let `init` open ports 22/80/443 with UFW; `false` when a cloud firewall is used",
 		set: boolSetting(func(c *Config, b bool) { c.UFW = b })},

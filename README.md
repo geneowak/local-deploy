@@ -199,7 +199,7 @@ local-deploy <command> [-e <env>] [flags]
 | `status` | Show the live release, slot health, containers and certificate. `--json` for scripts. |
 | `logs` | Show container logs: the live slot by default, `--service <name>`, or `--all`; `-f` to follow. |
 | `rollback` | Move traffic back to the previous release, if the driver allows it. |
-| `ssl` | Get or renew a Let's Encrypt certificate and serve the site over HTTPS. |
+| `ssl` | Get or renew a Let's Encrypt certificate and serve the site over HTTPS. Certbot answers the challenge from a webroot, so it never edits nginx files, and reloads nginx after each automatic renewal. |
 | `destroy` | Take the site offline but keep its data, so that `deploy` brings it back. |
 | `cleanup` | After `destroy`, permanently delete the site's volumes, data and certificates. |
 | `version` | Print the version. |
@@ -257,13 +257,14 @@ Keep one gitignored file per environment in the project root:
 | `DEPLOY_PLATFORM` | `auto` | Image platform; `auto` matches the server's `uname -m`. Multi-platform lists are rejected |
 | `DEPLOY_DOCKERFILE` | `Dockerfile` | Dockerfile path, relative to the project |
 | `DEPLOY_COMPOSE_FILE` | `docker-compose.deploy.yml` | Compose file path, relative to the project |
+| `DEPLOY_ENV_UNSET` | — | Comma-separated app env keys that deploys delete from the server's `shared/.env`, for example a retired secret |
 | `DEPLOY_BUILD_ARGS` | — | Comma-separated env keys passed as `--build-arg`, on top of the driver's prefixes |
 | `DEPLOY_TRANSFER_MODE` | `stream` | `stream` pipes the image over SSH; `file` uploads a resumable archive (for flaky links) |
 | `DEPLOY_PATH` | `/opt/deployments` | Base directory on the server; each site lives in `<path>/<domain>` |
 | `DEPLOY_WEBSERVER` | `nginx` | Reverse proxy on the server (only `nginx` today) |
 | `DEPLOY_NGINX_TEMPLATE_DIR` | `.deploy/nginx` | Project directory whose `*.conf.tmpl` files override the driver's nginx templates |
 | `DEPLOY_CLIENT_MAX_BODY_SIZE` | driver | nginx `client_max_body_size`, e.g. `50m` |
-| `DEPLOY_SSL_EMAIL` | `admin@<DEPLOY_DOMAIN>` | Let's Encrypt account and expiry-notice email |
+| `DEPLOY_SSL_EMAIL` | — | Let's Encrypt account email, for notices about the account; without one, Certbot registers without an email |
 | `DEPLOY_UFW` | `true` | Let `init` open ports 22/80/443 with UFW; `false` when a cloud firewall is used |
 | `DEPLOY_CONTAINER_PORT` | driver | Port the `app` container listens on |
 | `DEPLOY_CONTAINER_UID` | driver | Container user ID, used to own the site's `data/` paths |
@@ -290,6 +291,11 @@ Keep one gitignored file per environment in the project root:
 - **Non-destructive merge.** `deploy` adds new keys, updates changed ones and **keeps keys that exist
   only on the server**, so secrets managed there are never wiped. Output lists key names, never values.
   `shared/.env` is written atomically with mode 0600.
+- **Removing keys.** List them in `DEPLOY_ENV_UNSET=OLD_TOKEN,LEGACY_URL` and the next deploy deletes
+  them from `shared/.env`, for example after rotating a secret out. A key cannot be both set and unset.
+- **Required keys can stay on the server.** A driver's required keys (Laravel's `APP_KEY` and
+  `APP_URL`) are checked against the merged result, before anything is built. Once a deploy has put
+  them on the server, the env file used by later deploys, for example in CI, can leave them out.
 - **Build-time variables are public.** Keys selected as build args (`VITE_*` and similar frontend
   prefixes, or `DEPLOY_BUILD_ARGS`) are compiled into browser bundles and stored in the image history.
   Never put secrets in them. Each one needs an `ARG` in the Dockerfile, or the deploy stops.
@@ -317,7 +323,7 @@ templates and the scaffold that `setup` writes.
 
 Laravel specifics:
 
-- `APP_KEY` and `APP_URL` are required. When `APP_KEY` changes, the old key is added to
+- `APP_KEY` and `APP_URL` are required, in the env file or already on the server. When `APP_KEY` changes, the old key is added to
   `APP_PREVIOUS_KEYS` so existing sessions and encrypted data stay readable.
 - `storage/` is bind-mounted from the server's `data/storage`, including the SQLite database at
   `storage/database/database.sqlite`, so data survives releases. The directories are created with the

@@ -85,7 +85,8 @@ type Config struct {
 	WebServer         string
 	NginxTemplateDir  string
 	ClientMaxBodySize string
-	SSLEmail          string
+	SSLEmail          string   // "" registers with Let's Encrypt without an email
+	EnvUnset          []string // keys deploys remove from the server's shared/.env
 	UFW               bool
 
 	ContainerPort   int
@@ -194,11 +195,13 @@ func Parse(values map[string]string, opts Options) (*Config, map[string]string, 
 	}
 
 	cfg.SanitizedDomain = SanitizeDomain(cfg.Domain)
-	if cfg.SSLEmail == "" {
-		cfg.SSLEmail = "admin@" + cfg.Domain
-	}
 	if err := cfg.validate(); err != nil {
 		return nil, nil, err
+	}
+	for _, k := range cfg.EnvUnset {
+		if _, ok := appEnv[k]; ok {
+			return nil, nil, fmt.Errorf("DEPLOY_ENV_UNSET removes %s from the server, but the env file sets it: remove one of the two", k)
+		}
 	}
 	return cfg, appEnv, nil
 }

@@ -192,9 +192,15 @@ func TestNginx_EnableTLS(t *testing.T) {
 	if err := proxy.NewNginx(host).EnableTLS(t.Context(), testSite(), "ops@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	want := "certbot certonly --nginx --non-interactive --agree-tos --keep-until-expiring --expand --email 'ops@example.com' -d 'example.com' -d 'www.example.com'"
+	want := "certbot certonly --webroot -w /var/www/html --non-interactive --agree-tos --keep-until-expiring --expand --deploy-hook 'systemctl reload nginx' --email 'ops@example.com' -d 'example.com' -d 'www.example.com'"
 	if host.sudos[0] != want {
 		t.Fatalf("certbot = %q", host.sudos[0])
+	}
+	if err := proxy.NewNginx(host).EnableTLS(t.Context(), testSite(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(host.sudos[1], " --register-unsafely-without-email -d 'example.com'") {
+		t.Fatalf("certbot without an email = %q", host.sudos[1])
 	}
 	if got := files(t, host.actions[0].stdin); !strings.HasPrefix(got["site"], "https example.com") {
 		t.Fatalf("TLS site not applied: %v", got)
