@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime/debug"
@@ -35,7 +34,7 @@ Each environment is one file in the project: .env.deploy.<env>, for example
 Never commit these files: they hold server details and secrets.`,
 		SilenceUsage:      true,
 		SilenceErrors:     true,
-		PersistentPreRun:  func(*cobra.Command, []string) { inv.start() },
+		PersistentPreRunE: func(c *cobra.Command, _ []string) error { return inv.start(c) },
 		CompletionOptions: cobra.CompletionOptions{HiddenDefaultCmd: true},
 	}
 	root.SetIn(a.In)
@@ -45,6 +44,7 @@ Never commit these files: they hold server details and secrets.`,
 	f.StringVarP(&inv.env, "env", "e", "", "environment: loads .env.deploy.<env>")
 	f.StringVarP(&inv.configFile, "config", "c", "", "env file to load instead of .env.deploy.<env>")
 	f.BoolVarP(&inv.verbose, "verbose", "v", false, "stream docker build output")
+	f.StringVarP(&inv.output, "output", "o", "text", "text, or json: a result object on stdout when the command ends")
 	f.BoolVar(&inv.noTTY, "no-tty", inv.ci != "", "never prompt; plain output (default in CI)")
 	// Pipelines queue behind each other; people at a terminal would rather know at once.
 	lockWait := time.Duration(0)
@@ -228,7 +228,11 @@ func (inv *invocation) deployCmd() *cobra.Command {
 				return err
 			}
 			opts.Verbose = inv.verbose
-			return inv.remote(c.Context(), s, func(d deploy.Deps) error { return deploy.Deploy(c.Context(), d, s, opts) })
+			return inv.remote(c.Context(), s, func(d deploy.Deps) error {
+				var err error
+				inv.live, err = deploy.Deploy(c.Context(), d, s, opts)
+				return err
+			})
 		},
 	}
 	c.Flags().BoolVar(&opts.Force, "force", false, "do not ask for confirmation")
@@ -243,8 +247,7 @@ func (inv *invocation) deployCmd() *cobra.Command {
 }
 
 func (inv *invocation) statusCmd() *cobra.Command {
-	var asJSON bool
-	c := &cobra.Command{
+	return &cobra.Command{
 		Use:   "status",
 		Short: "Show the live release, slot health, containers and certificate",
 		Args:  cobra.NoArgs,
@@ -258,18 +261,15 @@ func (inv *invocation) statusCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if asJSON {
-					enc := json.NewEncoder(inv.Out)
-					enc.SetIndent("", "  ")
-					return enc.Encode(r)
+				if inv.output == "json" {
+					inv.status = r
+					return nil
 				}
 				_, err = fmt.Fprintln(inv.Out, ui.NewConsole(inv.Out, inv.noTTY).RenderCard(s.Config.Domain, r.Text()))
 				return err
 			})
 		},
 	}
-	c.Flags().BoolVar(&asJSON, "json", false, "print the report as JSON")
-	return c
 }
 
 func (inv *invocation) rollbackCmd() *cobra.Command {
@@ -288,7 +288,11 @@ func (inv *invocation) rollbackCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return inv.remote(c.Context(), s, func(d deploy.Deps) error { return deploy.Rollback(c.Context(), d, s, decision) })
+			return inv.remote(c.Context(), s, func(d deploy.Deps) error {
+				var err error
+				inv.live, err = deploy.Rollback(c.Context(), d, s, decision)
+				return err
+			})
 		},
 	}
 	c.Flags().BoolVar(&force, "force", false, "do not ask for confirmation; required for app drivers that guard rollback")

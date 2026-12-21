@@ -405,16 +405,16 @@ func (p *project) status(t *testing.T) statusReport { return p.statusWith(t, nil
 
 func (p *project) statusWith(t *testing.T, extraEnv []string) statusReport {
 	t.Helper()
-	cmd := p.command(t.Context(), t, extraEnv, "status", "--json")
+	cmd := p.command(t.Context(), t, extraEnv, "status", "--output", "json")
 	out, err := cmd.Output()
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
-	var st statusReport
-	if err := json.Unmarshal(out, &st); err != nil {
+	var r struct{ Status statusReport }
+	if err := json.Unmarshal(out, &r); err != nil {
 		t.Fatalf("status JSON: %v\n%s", err, out)
 	}
-	return st
+	return r.Status
 }
 
 // hostCheck runs read-only commands on the host as the deploy user. Each command uses a

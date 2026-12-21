@@ -56,7 +56,7 @@ func TestDeploy_ReleaseCommandFails(t *testing.T) {
 	before := e.host.file(s.Config.AppDeployDir() + "/state.json")
 	e.host.failOn = "run --rm --no-deps"
 
-	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
+	_, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
 	if !errors.Is(err, deploy.ErrRelease) || !strings.Contains(err.Error(), "release command failed") || !strings.Contains(ui.Hint(err), "DEPLOY_RELEASE_CMD") {
 		t.Fatalf("Deploy = %v (hint %q)", err, ui.Hint(err))
 	}
@@ -71,7 +71,7 @@ func TestDeploy_ReleaseCommandNone(t *testing.T) {
 	s := liveSite(t, "laravel", e)
 	e.host.serveHealth(t, http.StatusOK)
 	s.Config.ReleaseCmd = ""
-	if err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
+	if _, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(e.host.allCmds(), "run --rm") {
@@ -94,7 +94,7 @@ func TestDeploy_CrashedSlotFailsFast(t *testing.T) {
 			s.Config.HealthTimeout = time.Minute
 
 			start := time.Now()
-			err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
+			_, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
 			if !errors.Is(err, deploy.ErrRelease) || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "HTTP 502") {
 				t.Fatalf("Deploy = %v, want %q", err, tc.want)
 			}
@@ -112,7 +112,7 @@ func TestDeploy_FewRestartsAreTolerated(t *testing.T) {
 	s := liveSite(t, "spa", e)
 	e.host.serveHealth(t, http.StatusOK)
 	e.host.inspectOut = "running 0 2\n"
-	if err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
+	if _, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -124,7 +124,7 @@ func TestDeploy_CutoverFails(t *testing.T) {
 	before := e.host.file(s.Config.AppDeployDir() + "/state.json")
 	e.proxy.siteExists = false // forces ApplySite
 	e.proxy.failApply = true
-	if err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); !errors.Is(err, deploy.ErrRelease) || !strings.Contains(err.Error(), "nginx -t") {
+	if _, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); !errors.Is(err, deploy.ErrRelease) || !strings.Contains(err.Error(), "nginx -t") {
 		t.Fatalf("Deploy = %v", err)
 	}
 	unchanged(t, e, s, before)
@@ -137,7 +137,7 @@ func TestDeploy_CommitFailsMovesTrafficBack(t *testing.T) {
 	e.host.serveHealth(t, http.StatusOK)
 	before := e.host.file(s.Config.AppDeployDir() + "/state.json")
 	e.host.failWrite = "/state.json"
-	if err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err == nil || !strings.Contains(err.Error(), "state.json") {
+	if _, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err == nil || !strings.Contains(err.Error(), "state.json") {
 		t.Fatalf("Deploy = %v", err)
 	}
 	e.host.failWrite = ""
@@ -159,7 +159,7 @@ func TestDeploy_FollowUpFailures(t *testing.T) {
 	e.host.serveHealth(t, http.StatusOK)
 	e.host.failOn = "--profile sidecars up -d"
 
-	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
+	_, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
 	if !errors.Is(err, deploy.ErrFollowUp) || !strings.Contains(err.Error(), "is live on green") {
 		t.Fatalf("Deploy = %v, want ErrFollowUp", err)
 	}
@@ -183,7 +183,7 @@ func TestDeploy_PromoteFailureHoldsSidecars(t *testing.T) {
 	e.host.serveHealth(t, http.StatusOK)
 	e.host.failOn = "mv -f shared/.env.next"
 
-	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
+	_, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
 	if !errors.Is(err, deploy.ErrFollowUp) || !strings.Contains(ui.Hint(err), "promoting shared/.env") || !strings.Contains(ui.Hint(err), "after promoting") {
 		t.Fatalf("Deploy = %v (hint %q)", err, ui.Hint(err))
 	}
@@ -207,7 +207,7 @@ func TestDeploy_BackingServices(t *testing.T) {
 				t.Fatal(err)
 			}
 			e.host.serveHealth(t, http.StatusOK)
-			if err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true, RecreateBacking: tc.recreate}); err != nil {
+			if _, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true, RecreateBacking: tc.recreate}); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(e.host.allCmds(), tc.want) {
@@ -225,7 +225,7 @@ func TestDeploy_RequiredKeysFromTheServer(t *testing.T) {
 	delete(s.AppEnv, "APP_KEY")
 
 	// Missing everywhere: refused before anything is built.
-	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
+	_, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
 	if !errors.Is(err, deploy.ErrPreflight) || !strings.Contains(err.Error(), "APP_KEY") || !strings.Contains(err.Error(), "shared/.env") {
 		t.Fatalf("Deploy without APP_KEY = %v", err)
 	}
@@ -242,7 +242,7 @@ func TestDeploy_RequiredKeysFromTheServer(t *testing.T) {
 	if err := deploy.Check(t.Context(), e.deps(""), s, deploy.CheckOptions{}); err != nil {
 		t.Fatalf("Check with APP_KEY on the server: %v", err)
 	}
-	if err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
+	if _, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
 		t.Fatalf("Deploy with APP_KEY on the server: %v", err)
 	}
 	if !strings.Contains(e.host.file(dir+"/shared/.env"), "APP_KEY=base64:server_only=") {
@@ -258,7 +258,7 @@ func TestDeploy_EnvUnset(t *testing.T) {
 	dir := s.Config.AppDeployDir()
 	e.host.files[dir+"/shared/.env"] = "OLD_TOKEN=s3cr3t-value\nKEEP=1\n"
 	s.Config.EnvUnset = []string{"OLD_TOKEN"}
-	if err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
+	if _, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
 		t.Fatal(err)
 	}
 	if env := e.host.file(dir + "/shared/.env"); strings.Contains(env, "OLD_TOKEN") || !strings.Contains(env, "KEEP=1") {

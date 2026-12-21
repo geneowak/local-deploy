@@ -279,12 +279,12 @@ func TestRollback_RefusedBeforeConnecting(t *testing.T) {
 func TestStatusJSON_OnlyJSONOnStdout(t *testing.T) {
 	dir := project(t, "spa", "production")
 	ta := newTestApp(t, dir, "", nil)
-	if err := ta.Run(t.Context(), []string{"status", "--json"}); err != nil {
-		t.Fatal(err)
+	if code := ta.Main(t.Context(), []string{"status", "--output", "json"}); code != exitOK {
+		t.Fatalf("exit %d: %s", code, ta.err.String())
 	}
-	var report deploy.StatusReport
-	if err := json.Unmarshal(ta.out.Bytes(), &report); err != nil || report.Initialized {
-		t.Fatalf("stdout is not the JSON report: %v\n%s", err, ta.out.String())
+	var r struct{ Status *deploy.StatusReport }
+	if err := json.Unmarshal(ta.out.Bytes(), &r); err != nil || r.Status == nil || r.Status.Initialized {
+		t.Fatalf("stdout is not the JSON result: %v\n%s", err, ta.out.String())
 	}
 
 	ta = newTestApp(t, dir, "", nil)

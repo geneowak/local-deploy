@@ -198,7 +198,7 @@ local-deploy <command> [-e <env>] [flags]
 | `init` | Prepare the server: Docker, nginx, Certbot, UFW (`--ufw=false` to skip), the privileged helper (`--no-helper` to skip), the site directory and its ports. Safe to re-run; re-running it is also how a site switches to another driver. |
 | `check` | Validate the project and check the server, changing nothing. |
 | `deploy` | Build, ship and switch traffic to a new release. Needs a prior `init`. `--setup-ssl` gets a certificate afterwards. |
-| `status` | Show the live release and where it came from, the last five deploys, rollbacks and destroys, slot health, containers and certificate. `--json` for scripts. |
+| `status` | Show the live release and where it came from, the last five deploys, rollbacks and destroys, slot health, containers and certificate. `--output json` for scripts. |
 | `logs` | Show container logs: the live slot by default, `--service <name>`, or `--all`; `-f` to follow. |
 | `rollback` | Move traffic back to the previous release, if the driver allows it. |
 | `ssl` | Get or renew a Let's Encrypt certificate and serve the site over HTTPS. Certbot answers the challenge from a webroot, so it never edits nginx files, and reloads nginx after each automatic renewal. |
@@ -213,6 +213,7 @@ Global flags:
 | `-e, --env <env>` | Load `.env.deploy.<env>`. |
 | `-c, --config <path>` | Load this env file instead. |
 | `-v, --verbose` | Stream `docker build` output. |
+| `-o, --output json` | When the command ends, print a result object on stdout: `command`, `ok`, `exit_code`, `error`, `hint`, `domain`, `release` (slot, image, commit, …), `status` (from `status`), `warnings`, `duration_ms`. Progress stays on stderr. For `check`, `init`, `deploy`, `status`, `rollback`, `ssl`, `destroy` and `cleanup`. |
 | `--no-tty` | Never prompt, plain output. The default in CI. |
 | `--lock-timeout <duration>` | Wait this long for another operation on the same site to finish, for example `10m`. Without it, a second command fails at once; in CI it waits 10 minutes. |
 
@@ -226,6 +227,9 @@ In CI (`CI`, `GITHUB_ACTIONS` or `GITLAB_CI` set to `true`), a few more rules ap
 - `destroy` and `cleanup` need `--confirm-domain=<domain>`, and `cleanup` also needs
   `DEPLOY_ALLOW_CI_CLEANUP=true` in the env file.
 - The server's host key must be pinned with `DEPLOY_SSH_KNOWN_HOSTS`.
+- In GitHub Actions, each step is a collapsible log group, warnings and the error become
+  annotations, and the outcome is added to the job summary. In GitLab CI, each step is a
+  collapsible section.
 
 Exit codes:
 

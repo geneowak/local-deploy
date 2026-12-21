@@ -56,63 +56,65 @@ type release struct {
 // A failure before the commit removes the new slot and the staged files, leaving the live
 // release, its files and state.json as they were. After the commit, failures are reported
 // with commands to retry them (ErrFollowUp).
-func Deploy(ctx context.Context, d Deps, s Site, opts DeployOptions) error {
+//
+// Once the release is live, Deploy returns the site's state, also with ErrFollowUp.
+func Deploy(ctx context.Context, d Deps, s Site, opts DeployOptions) (*State, error) {
 	con, cfg := d.Console, s.Config
 
 	con.Stepf("Validating project files")
 	p, err := validateProject(ctx, con, s, opts.AllowPublicPorts)
 	if err != nil {
-		return mark(ErrPreflight, err)
+		return nil, mark(ErrPreflight, err)
 	}
 	if err := d.Docker.CheckDaemon(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	if err := confirm(d, opts.Force, fmt.Sprintf("Deploy %s to %s (%s)?", s.Driver.Name, cfg.Domain, cfg.Host)); err != nil {
-		return err
+		return nil, err
 	}
 
 	held, err := lock(ctx, d, s)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer held.Release()
 
 	// Conflicts surface now, not after minutes of building and uploading (M-08).
 	st, err := loadSite(ctx, d.Host, s)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := d.Host.Privileged(ctx, helper.Version, nil, nil); err != nil {
-		return mark(ErrPreflight, fmt.Errorf("the deploy cannot run its root actions: %w", err))
+		return nil, mark(ErrPreflight, fmt.Errorf("the deploy cannot run its root actions: %w", err))
 	}
 	claimed, err := checkPeers(ctx, d.Host, cfg)
 	if err != nil {
-		return mark(ErrPreflight, err)
+		return nil, mark(ErrPreflight, err)
 	}
 	if err := checkPorts(cfg, st, claimed); err != nil {
-		return mark(ErrPreflight, err)
+		return nil, mark(ErrPreflight, err)
 	}
 	merged, err := mergeSharedEnv(ctx, d.Host, s)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := checkEnv(con, s, merged.Merged); err != nil {
-		return mark(ErrPreflight, err)
+		return nil, mark(ErrPreflight, err)
 	}
 
 	r := &release{d: d, s: s, opts: opts, project: p, lock: held, state: st, slot: st.NextSlot(), env: merged}
 	if err := r.build(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	if err := r.transfer(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	for _, step := range []func(context.Context) error{r.stage, r.startBacking, r.runRelease, r.start, r.cutover, r.commit} {
 		if err := step(ctx); err != nil {
-			return r.abort(ctx, err)
+			return nil, r.abort(ctx, err)
 		}
 	}
-	return r.followUp(ctx)
+	return r.state, r.followUp(ctx)
 }
 
 // build builds the image for the host's platform.

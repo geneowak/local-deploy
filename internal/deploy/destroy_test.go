@@ -56,7 +56,7 @@ func TestDestroyDeployCleanup(t *testing.T) {
 
 	// One deploy restores the site, including HTTPS.
 	e.host.serveHealth(t, http.StatusOK)
-	if err := deploy.Deploy(ctx, e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
+	if _, err := deploy.Deploy(ctx, e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
 		t.Fatalf("deploy after destroy: %v", err)
 	}
 	if last := e.proxy.applied[len(e.proxy.applied)-1]; !e.proxy.siteExists || !last.TLS {

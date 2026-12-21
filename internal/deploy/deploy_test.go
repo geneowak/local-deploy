@@ -64,7 +64,7 @@ func TestLifecycle(t *testing.T) {
 	e.host.serveHealth(t, http.StatusOK)
 	s.AppEnv["APP_KEY"] = "base64:new_key_v1="
 	s.Config.PostStartCmd = "php artisan config:cache"
-	if err := deploy.Deploy(ctx, e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
+	if _, err := deploy.Deploy(ctx, e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
 		t.Fatalf("Deploy 1: %v", err)
 	}
 	st1 := mustLoadState(t, e.host, s)
@@ -104,7 +104,7 @@ func TestLifecycle(t *testing.T) {
 	e.host.serveHealth(t, http.StatusInternalServerError)
 	s.Config.HealthTimeout = 50 * time.Millisecond
 	e.clock = e.clock.Add(5 * time.Minute)
-	err := deploy.Deploy(ctx, e.deps(""), s, deploy.DeployOptions{Force: true})
+	_, err := deploy.Deploy(ctx, e.deps(""), s, deploy.DeployOptions{Force: true})
 	if err == nil || !strings.Contains(err.Error(), "HTTP 500") {
 		t.Fatalf("Deploy 2 error = %v, want an HTTP 500 health failure", err)
 	}
@@ -122,7 +122,7 @@ func TestLifecycle(t *testing.T) {
 	e.host.serveHealth(t, http.StatusOK)
 	s.Config.HealthTimeout = 500 * time.Millisecond
 	e.clock = e.clock.Add(5 * time.Minute)
-	if err := deploy.Deploy(ctx, e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
+	if _, err := deploy.Deploy(ctx, e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
 		t.Fatalf("Deploy 3: %v", err)
 	}
 	st3 := mustLoadState(t, e.host, s)
@@ -168,17 +168,17 @@ func TestDeploy_PromptsUnlessForced(t *testing.T) {
 	initSite(t, e, s)
 	e.host.serveHealth(t, http.StatusOK)
 
-	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{})
+	_, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{})
 	if !errors.Is(err, ui.ErrNotInteractive) || !strings.Contains(ui.Hint(err), "--force") {
 		t.Fatalf("non-interactive deploy = %v (hint %q)", err, ui.Hint(err))
 	}
-	if err := deploy.Deploy(t.Context(), e.deps("n\n"), s, deploy.DeployOptions{}); !errors.Is(err, ui.ErrAborted) {
+	if _, err := deploy.Deploy(t.Context(), e.deps("n\n"), s, deploy.DeployOptions{}); !errors.Is(err, ui.ErrAborted) {
 		t.Fatalf("declined deploy = %v", err)
 	}
 	if len(e.docker.builds) != 0 {
 		t.Fatal("deploy built an image before it was confirmed")
 	}
-	if err := deploy.Deploy(t.Context(), e.deps("y\n"), s, deploy.DeployOptions{}); err != nil {
+	if _, err := deploy.Deploy(t.Context(), e.deps("y\n"), s, deploy.DeployOptions{}); err != nil {
 		t.Fatalf("confirmed deploy: %v", err)
 	}
 }
@@ -189,7 +189,7 @@ func TestDeploy_FileTransfer(t *testing.T) {
 	e := newEnv()
 	initSite(t, e, s)
 	e.host.serveHealth(t, http.StatusOK)
-	if err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
+	if _, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(e.host.allCmds(), "docker load -i") {
@@ -202,7 +202,7 @@ func TestDeploy_PlatformMismatch(t *testing.T) {
 	s.Config.Platform = "linux/amd64"
 	e := newEnv()
 	initSite(t, e, s)
-	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
+	_, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
 	if err == nil || !strings.Contains(ui.Hint(err), "DEPLOY_PLATFORM=auto") {
 		t.Fatalf("Deploy = %v, want a platform mismatch with a hint", err)
 	}
@@ -219,7 +219,10 @@ func TestDeploy_RefusesEnvFilesInBuildContext(t *testing.T) {
 	e := newEnv()
 	for _, run := range []func() error{
 		func() error { return deploy.Check(t.Context(), e.deps(""), s, deploy.CheckOptions{}) },
-		func() error { return deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}) },
+		func() error {
+			_, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
+			return err
+		},
 	} {
 		if err := run(); !errors.Is(err, docker.ErrSecretsInContext) || !strings.Contains(ui.Hint(err), ".dockerignore") {
 			t.Fatalf("error = %v (hint %q), want ErrSecretsInContext", err, ui.Hint(err))
@@ -237,7 +240,7 @@ func TestDeploy_LostLockStopsBeforeCutover(t *testing.T) {
 	initSite(t, e, s)
 	e.host.serveHealth(t, http.StatusOK)
 	e.host.lockLost = true
-	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
+	_, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
 	if err == nil || !strings.Contains(err.Error(), "lost the remote lock") {
 		t.Fatalf("Deploy = %v, want a lost-lock error", err)
 	}

@@ -5,11 +5,11 @@ Usage:
 
 Flags:
   -h, --help   help for status
-      --json   print the report as JSON
 
 Global Flags:
   -c, --config string           env file to load instead of .env.deploy.<env>
   -e, --env string              environment: loads .env.deploy.<env>
       --lock-timeout duration   wait this long for another operation on the site to finish (10m in CI)
       --no-tty                  never prompt; plain output (default in CI)
+  -o, --output string           text, or json: a result object on stdout when the command ends (default "text")
   -v, --verbose                 stream docker build output

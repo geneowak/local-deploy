@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"golang.org/x/term"
@@ -19,6 +22,10 @@ type Console struct {
 	mu          sync.Mutex
 	out         io.Writer
 	interactive bool
+	groups      GroupStyle
+	openGroup   string   // the open group's name, or ""
+	steps       int      // steps started, which name GitLab sections
+	warnings    []string // every warning, for the command's result
 
 	titleStyle   lipgloss.Style
 	stepStyle    lipgloss.Style
@@ -50,6 +57,53 @@ func NewConsole(out io.Writer, forceNoTTY bool) *Console {
 	}
 }
 
+// GroupStyle folds a CI log into one collapsible group per step.
+type GroupStyle int
+
+const (
+	NoGroups       GroupStyle = iota
+	GitHubGroups              // ::group:: workflow commands; warnings become annotations too
+	GitLabSections            // collapsible section_start/section_end markers
+)
+
+// SetGroups makes each Stepf start a new group of style g, closing the previous one.
+func (c *Console) SetGroups(g GroupStyle) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.groups = g
+}
+
+// EndGroup closes the open group, if any. Call it once the command ends.
+func (c *Console) EndGroup() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.endGroup()
+}
+
+func (c *Console) endGroup() {
+	switch {
+	case c.openGroup == "":
+		return
+	case c.groups == GitHubGroups:
+		fmt.Fprintln(c.out, "::endgroup::")
+	case c.groups == GitLabSections:
+		fmt.Fprintf(c.out, "\x1b[0Ksection_end:%d:%s\r\x1b[0K\n", time.Now().Unix(), c.openGroup)
+	}
+	c.openGroup = ""
+}
+
+// Warnings returns every warning printed so far.
+func (c *Console) Warnings() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.warnings)
+}
+
+// GitHubEscape escapes s for a GitHub Actions workflow command (::error::<s>).
+func GitHubEscape(s string) string {
+	return strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A").Replace(s)
+}
+
 // Interactive reports whether TTY animations and ANSI styling are active.
 func (c *Console) Interactive() bool {
 	return c.interactive
@@ -64,6 +118,18 @@ func (c *Console) Stepf(format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.endGroup()
+	switch c.groups {
+	case GitHubGroups:
+		c.openGroup = "step"
+		fmt.Fprintf(c.out, "::group::%s\n", GitHubEscape(msg))
+		return
+	case GitLabSections:
+		c.steps++
+		c.openGroup = fmt.Sprintf("local_deploy_step_%d", c.steps)
+		fmt.Fprintf(c.out, "\x1b[0Ksection_start:%d:%s\r\x1b[0K==> %s\n", time.Now().Unix(), c.openGroup, msg)
+		return
+	}
 	if c.interactive {
 		fmt.Fprintf(c.out, "%s %s\n", c.stepStyle.Render("==>"), msg)
 		return
@@ -86,6 +152,11 @@ func (c *Console) Warnf(format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.warnings = append(c.warnings, msg)
+	if c.groups == GitHubGroups {
+		fmt.Fprintf(c.out, "::warning::%s\n", GitHubEscape(msg))
+		return
+	}
 	if c.interactive {
 		fmt.Fprintf(c.out, "%s %s\n", c.warnStyle.Render("[WARN]"), msg)
 		return

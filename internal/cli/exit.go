@@ -1,9 +1,7 @@
 package cli
 
 import (
-	"context"
 	"errors"
-	"fmt"
 
 	"github.com/geneowak/local-deploy/internal/deploy"
 	"github.com/geneowak/local-deploy/internal/remote"
@@ -59,17 +57,4 @@ func exitCode(err error) int {
 		return exitRefused
 	}
 	return exitError
-}
-
-// Main runs the command line args (without the program name), reports a failure on Err
-// and returns the process exit code.
-func (a *App) Main(ctx context.Context, args []string) int {
-	err := a.Run(ctx, args)
-	if err != nil {
-		fmt.Fprintln(a.Err, "error:", err)
-		if hint := ui.Hint(err); hint != "" {
-			fmt.Fprintln(a.Err, "hint:", hint)
-		}
-	}
-	return exitCode(err)
 }

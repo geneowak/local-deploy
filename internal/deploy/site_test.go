@@ -15,7 +15,7 @@ import (
 func TestDeploy_RequiresInit(t *testing.T) {
 	s := scaffoldSite(t, "spa")
 	e := newEnv()
-	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
+	_, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
 	if !errors.Is(err, deploy.ErrPreflight) || !strings.Contains(err.Error(), "not set up") || !strings.Contains(ui.Hint(err), "init") {
 		t.Fatalf("Deploy before init = %v (hint %q)", err, ui.Hint(err))
 	}
@@ -32,7 +32,7 @@ func TestAppTypeMismatch(t *testing.T) {
 	st.AppType = "laravel"
 	mustSaveState(t, e.host, s, st)
 
-	err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
+	_, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
 	if err == nil || !strings.Contains(err.Error(), "set up as a laravel app") || !strings.Contains(ui.Hint(err), "init") {
 		t.Fatalf("Deploy = %v (hint %q)", err, ui.Hint(err))
 	}
@@ -64,8 +64,11 @@ func TestForeignStateIsRefused(t *testing.T) {
 	mustSaveState(t, e.host, s, st)
 
 	for name, run := range map[string]func() error{
-		"init":    func() error { return deploy.Init(t.Context(), e.deps(""), s, deploy.InitOptions{Force: true}) },
-		"deploy":  func() error { return deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}) },
+		"init": func() error { return deploy.Init(t.Context(), e.deps(""), s, deploy.InitOptions{Force: true}) },
+		"deploy": func() error {
+			_, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
+			return err
+		},
 		"destroy": func() error { return deploy.Destroy(t.Context(), e.deps(""), s, deploy.DestroyOptions{Force: true}) },
 		"cleanup": func() error { return deploy.Cleanup(t.Context(), e.deps(""), s, deploy.CleanupOptions{Force: true}) },
 	} {

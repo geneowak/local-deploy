@@ -58,44 +58,45 @@ func EvaluateRollback(d *driver.Driver, disabled, force bool) (RollbackDecision,
 
 // Rollback moves traffic back to the previous release, which is still in the other slot.
 // It starts that slot, waits until it is healthy, switches nginx, and points sidecars at
-// the previous image. decision must come from EvaluateRollback.
-func Rollback(ctx context.Context, d Deps, s Site, decision RollbackDecision) error {
+// the previous image. decision must come from EvaluateRollback. It returns the site's state
+// afterwards.
+func Rollback(ctx context.Context, d Deps, s Site, decision RollbackDecision) (*State, error) {
 	con, cfg, h := d.Console, s.Config, d.Host
 	if !decision.evaluated {
-		return errors.New("rollback: the rollback policy was not evaluated")
+		return nil, errors.New("rollback: the rollback policy was not evaluated")
 	}
 	switch {
 	case decision.ConfirmMigration:
 		con.Warnf("%s", decision.MigrationWarning)
 		ok, err := d.Prompt.Confirm("Roll back despite the database migration risk?")
 		if errors.Is(err, ui.ErrNotInteractive) {
-			return ui.WithHint(err, "a guarded rollback must be confirmed at a terminal")
+			return nil, ui.WithHint(err, "a guarded rollback must be confirmed at a terminal")
 		}
 		if err := answered(ok, err); err != nil {
-			return err
+			return nil, err
 		}
 	case decision.ConfirmStandard:
 		if err := confirm(d, false, fmt.Sprintf("Roll %s on %s back to the previous release?", cfg.Domain, cfg.Host)); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	held, err := lock(ctx, d, s)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer held.Release()
 
 	siteDir := s.dir()
 	st, err := loadSite(ctx, h, s)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if st.Status != StatusActive {
-		return mark(ErrPreflight, fmt.Errorf("%s has no active release to roll back", cfg.Domain))
+		return nil, mark(ErrPreflight, fmt.Errorf("%s has no active release to roll back", cfg.Domain))
 	}
 	if st.PreviousSlot == "" || st.PreviousImage == "" {
-		return mark(ErrPreflight, ui.WithHint(fmt.Errorf("%s has no previous release", cfg.Domain), "deploy forward instead"))
+		return nil, mark(ErrPreflight, ui.WithHint(fmt.Errorf("%s has no previous release", cfg.Domain), "deploy forward instead"))
 	}
 
 	slot, image := st.PreviousSlot, st.PreviousImage
@@ -104,24 +105,24 @@ func Rollback(ctx context.Context, d Deps, s Site, decision RollbackDecision) er
 
 	con.Stepf("Starting %s (%s) on 127.0.0.1:%d", slot.Service(), image, port)
 	if _, err := h.Run(ctx, slotCompose.String("up", "-d", "--no-deps", slot.Service())); err != nil {
-		return fmt.Errorf("start %s: %w", slot.Service(), err)
+		return nil, fmt.Errorf("start %s: %w", slot.Service(), err)
 	}
 	latency, err := PollHealth(ctx, h.DialTCP, healthOptions(cfg, port))
 	if err != nil {
 		_, _ = h.Run(context.WithoutCancel(ctx), slotCompose.String("stop", slot.Service())+" >/dev/null 2>&1")
-		return mark(ErrRelease, fmt.Errorf("the previous release is unhealthy; traffic was not moved: %w", err))
+		return nil, mark(ErrRelease, fmt.Errorf("the previous release is unhealthy; traffic was not moved: %w", err))
 	}
 	con.Successf("%s is healthy (%s)", slot.Service(), latency.Round(time.Millisecond))
 
 	con.Stepf("Moving traffic back to %s (port %d)", slot, port)
 	if err := d.Proxy.SwitchUpstream(ctx, s.proxySite(port, st.SSLEnabled)); err != nil {
-		return err
+		return nil, err
 	}
 
 	if len(st.Sidecars) > 0 {
 		con.Stepf("Moving sidecars back to %s", image)
 		if _, err := h.Run(ctx, siteCompose(siteDir, image, "sidecars").String("up", "-d")); err != nil {
-			return fmt.Errorf("update sidecars: %w", err)
+			return nil, fmt.Errorf("update sidecars: %w", err)
 		}
 	}
 
@@ -130,12 +131,12 @@ func Rollback(ctx context.Context, d Deps, s Site, decision RollbackDecision) er
 	st.PreviousSlot, st.PreviousImage = outSlot, outImage
 	st.Release, st.PreviousRelease = st.PreviousRelease, st.Release
 	if err := SaveState(ctx, h, siteDir, st); err != nil {
-		return err
+		return nil, err
 	}
 	appendHistory(ctx, d, siteDir, HistoryEntry{Time: d.Now().UTC(), Action: "rollback", Image: image, Slot: slot, Origin: runBy(d.Origin)})
 	if outSlot != "" && outSlot != slot {
 		_, _ = h.Run(ctx, siteCompose(siteDir, outImage, string(outSlot)).String("stop", outSlot.Service())+" >/dev/null 2>&1")
 	}
 	con.Successf("%s is serving %s on %s again", cfg.Domain, image, slot)
-	return nil
+	return st, nil
 }

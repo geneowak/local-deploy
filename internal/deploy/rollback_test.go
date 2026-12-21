@@ -75,10 +75,10 @@ func TestRollback_GuardedNeedsTerminalConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := deploy.Rollback(t.Context(), e.deps(""), s, decision); !errors.Is(err, ui.ErrNotInteractive) {
+	if _, err := deploy.Rollback(t.Context(), e.deps(""), s, decision); !errors.Is(err, ui.ErrNotInteractive) {
 		t.Fatalf("non-interactive guarded rollback = %v", err)
 	}
-	if err := deploy.Rollback(t.Context(), e.deps("n\n"), s, decision); !errors.Is(err, ui.ErrAborted) {
+	if _, err := deploy.Rollback(t.Context(), e.deps("n\n"), s, decision); !errors.Is(err, ui.ErrAborted) {
 		t.Fatalf("declined rollback = %v", err)
 	}
 	if !strings.Contains(e.out.String(), "migrated its database") {
@@ -88,7 +88,7 @@ func TestRollback_GuardedNeedsTerminalConfirmation(t *testing.T) {
 		t.Fatal("a declined rollback moved traffic")
 	}
 
-	if err := deploy.Rollback(t.Context(), e.deps("y\n"), s, decision); err != nil {
+	if _, err := deploy.Rollback(t.Context(), e.deps("y\n"), s, decision); err != nil {
 		t.Fatalf("confirmed rollback: %v", err)
 	}
 	st := mustLoadState(t, e.host, s)
@@ -116,7 +116,7 @@ func TestRollback_UnhealthyPreviousReleaseKeepsTraffic(t *testing.T) {
 	e.host.serveHealth(t, http.StatusBadGateway)
 	decision, _ := deploy.EvaluateRollback(s.Driver, false, true)
 
-	err := deploy.Rollback(t.Context(), e.deps(""), s, decision)
+	_, err := deploy.Rollback(t.Context(), e.deps(""), s, decision)
 	if !errors.Is(err, deploy.ErrRelease) || !strings.Contains(err.Error(), "traffic was not moved") {
 		t.Fatalf("Rollback = %v", err)
 	}
@@ -130,14 +130,14 @@ func TestRollback_Refusals(t *testing.T) {
 	s := scaffoldSite(t, "spa")
 	decision, _ := deploy.EvaluateRollback(s.Driver, false, true)
 
-	if err := deploy.Rollback(t.Context(), e.deps(""), s, deploy.RollbackDecision{}); err == nil {
+	if _, err := deploy.Rollback(t.Context(), e.deps(""), s, deploy.RollbackDecision{}); err == nil {
 		t.Fatal("an unevaluated decision was accepted")
 	}
-	if err := deploy.Rollback(t.Context(), e.deps(""), s, decision); err == nil || !strings.Contains(err.Error(), "not set up") {
+	if _, err := deploy.Rollback(t.Context(), e.deps(""), s, decision); err == nil || !strings.Contains(err.Error(), "not set up") {
 		t.Fatalf("rollback without state = %v", err)
 	}
 	mustSaveState(t, e.host, s, activeState(s))
-	if err := deploy.Rollback(t.Context(), e.deps(""), s, decision); !errors.Is(err, deploy.ErrPreflight) || !strings.Contains(err.Error(), "no previous release") {
+	if _, err := deploy.Rollback(t.Context(), e.deps(""), s, decision); !errors.Is(err, deploy.ErrPreflight) || !strings.Contains(err.Error(), "no previous release") {
 		t.Fatalf("rollback without a previous release = %v", err)
 	}
 }

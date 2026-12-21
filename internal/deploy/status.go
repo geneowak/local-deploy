@@ -28,7 +28,7 @@ type SlotHealth struct {
 	LatencyMS int64 `json:"latency_ms,omitempty"`
 }
 
-// StatusReport is the output of Status; `status --json` prints it as JSON.
+// StatusReport is the output of Status; `status --output json` includes it as JSON.
 type StatusReport struct {
 	Initialized bool              `json:"initialized"`
 	Privilege   string            `json:"privilege"` // helper, sudo-nopasswd, sudo or unavailable

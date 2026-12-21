@@ -20,7 +20,7 @@ func TestTraceability(t *testing.T) {
 
 	d := e.deps("")
 	d.Origin = ci
-	if err := deploy.Deploy(t.Context(), d, s, deploy.DeployOptions{Force: true}); err != nil {
+	if _, err := deploy.Deploy(t.Context(), d, s, deploy.DeployOptions{Force: true}); err != nil {
 		t.Fatal(err)
 	}
 	st := mustLoadState(t, e.host, s)
@@ -35,7 +35,7 @@ func TestTraceability(t *testing.T) {
 	e.clock = e.clock.Add(time.Hour)
 	local := deploy.Origin{Commit: "ffffffffffff", Ref: "main", Dirty: true, Actor: "bob"}
 	d.Origin = local
-	if err := deploy.Deploy(t.Context(), d, s, deploy.DeployOptions{Force: true}); err != nil {
+	if _, err := deploy.Deploy(t.Context(), d, s, deploy.DeployOptions{Force: true}); err != nil {
 		t.Fatal(err)
 	}
 	st = mustLoadState(t, e.host, s)
@@ -49,7 +49,7 @@ func TestTraceability(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.Origin = deploy.Origin{Commit: "0000000", Actor: "carol"}
-	if err := deploy.Rollback(t.Context(), d, s, decision); err != nil {
+	if _, err := deploy.Rollback(t.Context(), d, s, decision); err != nil {
 		t.Fatal(err)
 	}
 	st = mustLoadState(t, e.host, s)

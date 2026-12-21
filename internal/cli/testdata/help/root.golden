@@ -33,6 +33,7 @@ Flags:
   -h, --help                    help for local-deploy
       --lock-timeout duration   wait this long for another operation on the site to finish (10m in CI)
       --no-tty                  never prompt; plain output (default in CI)
+  -o, --output string           text, or json: a result object on stdout when the command ends (default "text")
   -v, --verbose                 stream docker build output
 
 Use "local-deploy [command] --help" for more information about a command.

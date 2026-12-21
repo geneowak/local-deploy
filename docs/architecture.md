@@ -24,7 +24,7 @@ and what a deploy does step by step.
 | `internal/helper` | `helper.sh`, the embedded shell script that performs every root action of a deploy (nginx files, `data/` paths, certificate info), with its argument validation. |
 | `internal/docker` | The local Docker CLI: daemon check, build, image export, and the build-context guard that keeps env files out of images. |
 | `internal/setup` | Writes a driver's scaffold into a project and adds the `.gitignore` rules for env files. |
-| `internal/ui` | The terminal: progress output, prompts, transfer progress, errors with hints. Everything goes to stderr, so stdout carries only command output (`status --json`, `logs`). |
+| `internal/ui` | The terminal: progress output, prompts, transfer progress, errors with hints. Everything goes to stderr, so stdout carries only command output (`status`, `logs`, the `--output json` result). In CI it folds steps into GitHub groups or GitLab sections. |
 
 ## Import rules
 

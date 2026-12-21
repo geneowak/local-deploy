@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -70,15 +72,24 @@ func New() *App {
 	}
 }
 
-// Run executes the command line args (without the program name).
+// Run executes the command line args (without the program name). Unlike Main, it does
+// not report the outcome.
 func (a *App) Run(ctx context.Context, args []string) error {
+	_, err := a.execute(ctx, args)
+	return err
+}
+
+func (a *App) execute(ctx context.Context, args []string) (*invocation, error) {
 	inv, root := a.newRoot()
 	root.SetArgs(args)
 	err := root.ExecuteContext(ctx)
 	if err != nil && !inv.started { // flags, arguments or the command name were wrong
 		err = usageError{err}
 	}
-	return err
+	if inv.con != nil {
+		inv.con.EndGroup()
+	}
+	return inv, err
 }
 
 // invocation is one run of the program: the App plus what the global flags decided.
@@ -87,18 +98,42 @@ type invocation struct {
 	env, configFile string
 	verbose, noTTY  bool
 	lockTimeout     time.Duration
+	output          string // --output: text or json
 	ci              string // the CI provider (see ciProvider), or "" outside CI
 	started         bool   // the command line was valid and the command started
+
+	// What the command reports when it ends (see result).
+	command string               // such as "deploy"
+	domain  string               // the site's, once its env file is loaded
+	live    *deploy.State        // the state a deploy or rollback left
+	status  *deploy.StatusReport // the report of status
 
 	con    *ui.Console
 	prompt *ui.Prompter // the only reader of In, so piped answers are never lost (M-11)
 }
 
 // start applies the global flags; it runs before every command.
-func (inv *invocation) start() {
+func (inv *invocation) start(c *cobra.Command) error {
+	inv.command = strings.TrimPrefix(c.CommandPath(), c.Root().Name()+" ")
+	switch inv.output {
+	case "text":
+	case "json":
+		if !slices.Contains(jsonCommands, inv.command) {
+			return fmt.Errorf("`%s` does not support --output json", inv.command)
+		}
+	default:
+		return fmt.Errorf("--output must be text or json, not %q", inv.output)
+	}
 	inv.started = true
 	inv.con = ui.NewConsole(inv.Err, inv.noTTY)
+	switch inv.ci {
+	case "github":
+		inv.con.SetGroups(ui.GitHubGroups)
+	case "gitlab":
+		inv.con.SetGroups(ui.GitLabSections)
+	}
 	inv.prompt = ui.NewPrompter(inv.In, inv.Err, inv.Terminal && !inv.noTTY)
+	return nil
 }
 
 // site loads the env file and resolves the site it describes. overrides are DEPLOY_*
@@ -126,6 +161,7 @@ func (inv *invocation) site(ctx context.Context, overrides map[string]string) (d
 	case err != nil:
 		return deploy.Site{}, usageError{err}
 	}
+	inv.domain = f.Config.Domain
 	for _, w := range f.Warnings {
 		inv.con.Warnf("%s", w)
 	}
