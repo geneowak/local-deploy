@@ -26,6 +26,8 @@ type DeployOptions struct {
 	AllowPublicPorts bool // allow backing services to publish ports beyond 127.0.0.1
 	RecreateBacking  bool // apply changed backing-service configuration (restarts them)
 	Verbose          bool // stream `docker build` output
+
+	CacheFrom, CacheTo []string // build cache sources and destinations (docker build --cache-*)
 }
 
 // ErrFollowUp marks a deploy whose release is live, but some steps after the switch
@@ -38,6 +40,7 @@ type release struct {
 	s       Site
 	opts    DeployOptions
 	project project
+	daemon  string // the local Docker daemon's platform
 	lock    Lock
 	state   *State
 	slot    Slot // the slot receiving this release
@@ -66,7 +69,8 @@ func Deploy(ctx context.Context, d Deps, s Site, opts DeployOptions) (*State, er
 	if err != nil {
 		return nil, mark(ErrPreflight, err)
 	}
-	if err := d.Docker.CheckDaemon(ctx); err != nil {
+	daemon, err := d.Docker.CheckDaemon(ctx)
+	if err != nil {
 		return nil, err
 	}
 	if err := confirm(d, opts.Force, fmt.Sprintf("Deploy %s to %s (%s)?", s.Driver.Name, cfg.Domain, cfg.Host)); err != nil {
@@ -102,7 +106,7 @@ func Deploy(ctx context.Context, d Deps, s Site, opts DeployOptions) (*State, er
 		return nil, mark(ErrPreflight, err)
 	}
 
-	r := &release{d: d, s: s, opts: opts, project: p, lock: held, state: st, slot: st.NextSlot(), env: merged}
+	r := &release{d: d, s: s, opts: opts, project: p, lock: held, state: st, slot: st.NextSlot(), env: merged, daemon: daemon}
 	if err := r.build(ctx); err != nil {
 		return nil, err
 	}
@@ -125,6 +129,10 @@ func (r *release) build(ctx context.Context) error {
 		return err
 	}
 	r.image = cfg.SanitizedDomain + "-app:" + imageTag(r.d.Now(), r.d.Origin)
+	emulated := docker.Emulated(r.daemon, platform)
+	if emulated {
+		con.Warnf("%s", emulationWarning(r.daemon, platform))
+	}
 	con.Stepf("Building %s for %s", r.image, platform)
 	var out io.Writer
 	if r.opts.Verbose {
@@ -136,8 +144,14 @@ func (r *release) build(ctx context.Context) error {
 		Platform:   platform,
 		Tag:        r.image,
 		BuildArgs:  r.project.buildArgs,
+		CacheFrom:  r.opts.CacheFrom,
+		CacheTo:    r.opts.CacheTo,
 	}
 	if err := r.d.Docker.Build(ctx, spec, out); err != nil {
+		if emulated {
+			return ui.WithHint(err, "an emulated build needs QEMU: run `docker run --privileged --rm tonistiigi/binfmt --install all`, "+
+				"or use docker/setup-qemu-action in GitHub Actions; a native "+platform+" machine or runner is faster")
+		}
 		return err
 	}
 	con.Successf("Built %s", r.image)

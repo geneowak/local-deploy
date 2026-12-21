@@ -149,10 +149,29 @@ func TestBuildArgs(t *testing.T) {
 	got := docker.BuildArgs(docker.BuildSpec{
 		Dockerfile: "Dockerfile", Platform: "linux/arm64", Tag: "site-app:1",
 		BuildArgs: map[string]string{"VITE_B": "2", "VITE_A": "1"},
+		CacheFrom: []string{"type=gha"}, CacheTo: []string{"type=gha,mode=max"},
 	})
 	want := []string{"build", "--load", "--platform", "linux/arm64", "-f", "Dockerfile", "-t", "site-app:1",
-		"--build-arg", "VITE_A=1", "--build-arg", "VITE_B=2", "."}
+		"--build-arg", "VITE_A=1", "--build-arg", "VITE_B=2", "--cache-from", "type=gha", "--cache-to", "type=gha,mode=max", "."}
 	if !slices.Equal(got, want) {
 		t.Fatalf("BuildArgs = %q", got)
+	}
+}
+
+func TestEmulated(t *testing.T) {
+	for _, tc := range []struct {
+		daemon, platform string
+		want             bool
+	}{
+		{"linux/amd64", "linux/amd64", false},
+		{"linux/arm64", "linux/arm64", false},
+		{"linux/amd64", "linux/arm64", true},
+		{"linux/arm64", "linux/amd64", true},
+		{"linux/arm", "linux/arm/v7", false},
+		{"", "linux/arm64", false}, // unknown: no warning
+	} {
+		if got := docker.Emulated(tc.daemon, tc.platform); got != tc.want {
+			t.Errorf("Emulated(%q, %q) = %v", tc.daemon, tc.platform, got)
+		}
 	}
 }

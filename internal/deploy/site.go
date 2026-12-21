@@ -62,7 +62,7 @@ type Lock interface {
 
 // Docker is the local Docker daemon. docker.CLI satisfies it.
 type Docker interface {
-	CheckDaemon(ctx context.Context) error
+	CheckDaemon(ctx context.Context) (platform string, err error)
 	Build(ctx context.Context, spec docker.BuildSpec, out io.Writer) error
 	docker.Exporter
 }

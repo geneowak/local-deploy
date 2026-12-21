@@ -4,15 +4,17 @@ Usage:
   local-deploy deploy [flags]
 
 Flags:
-      --allow-public-ports   allow backing services to publish ports beyond 127.0.0.1
-      --force                do not ask for confirmation
-  -h, --help                 help for deploy
-      --keep-releases int    number of release images to keep on the server (default 3)
-      --platform string      build platform: auto, linux/amd64, linux/arm64 or linux/arm/v7
-      --recreate-backing     recreate backing services whose configuration changed (restarts them)
-      --setup-ssl            enable HTTPS after the deploy
-      --ssl-email string     Let's Encrypt account email
-      --transfer string      image transfer: stream or file (resumable)
+      --allow-public-ports       allow backing services to publish ports beyond 127.0.0.1
+      --cache-from stringArray   build cache source, passed to docker build; for example type=gha (repeatable)
+      --cache-to stringArray     build cache destination, passed to docker build; for example type=gha,mode=max (repeatable)
+      --force                    do not ask for confirmation
+  -h, --help                     help for deploy
+      --keep-releases int        number of release images to keep on the server (default 3)
+      --platform string          build platform: auto, linux/amd64, linux/arm64 or linux/arm/v7
+      --recreate-backing         recreate backing services whose configuration changed (restarts them)
+      --setup-ssl                enable HTTPS after the deploy
+      --ssl-email string         Let's Encrypt account email
+      --transfer string          image transfer: stream or file (resumable)
 
 Global Flags:
   -c, --config string           env file to load instead of .env.deploy.<env>

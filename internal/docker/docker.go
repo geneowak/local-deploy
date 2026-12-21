@@ -24,18 +24,33 @@ type BuildSpec struct {
 	Platform   string // e.g. "linux/amd64"
 	Tag        string
 	BuildArgs  map[string]string
+	// CacheFrom and CacheTo are passed to `docker build` as --cache-from and --cache-to,
+	// for example type=gha on GitHub Actions runners.
+	CacheFrom, CacheTo []string
 }
 
 // CLI runs the local `docker` binary.
 type CLI struct{}
 
-// CheckDaemon reports whether the local Docker daemon is reachable.
-func (CLI) CheckDaemon(ctx context.Context) error {
-	out, err := exec.CommandContext(ctx, "docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput()
+// CheckDaemon reports whether the local Docker daemon is reachable, and returns its
+// platform, such as "linux/amd64".
+func (CLI) CheckDaemon(ctx context.Context) (string, error) {
+	out, err := exec.CommandContext(ctx, "docker", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}").CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("local docker daemon is not reachable: %w (%s)", err, strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("local docker daemon is not reachable: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
-	return nil
+	return strings.TrimSpace(string(out)), nil
+}
+
+// Emulated reports whether building for platform on a daemon of daemonPlatform needs
+// emulation (QEMU), which is many times slower than a native build.
+func Emulated(daemonPlatform, platform string) bool {
+	arch := func(p string) string {
+		_, a, _ := strings.Cut(p, "/")
+		a, _, _ = strings.Cut(a, "/") // arm/v7 is arm
+		return a
+	}
+	return daemonPlatform != "" && arch(daemonPlatform) != arch(platform)
 }
 
 // Build runs `docker build`. Output is streamed to out when it is non-nil; otherwise it is
@@ -64,6 +79,12 @@ func BuildArgs(spec BuildSpec) []string {
 	args := []string{"build", "--load", "--platform", spec.Platform, "-f", spec.Dockerfile, "-t", spec.Tag}
 	for _, k := range slices.Sorted(maps.Keys(spec.BuildArgs)) {
 		args = append(args, "--build-arg", k+"="+spec.BuildArgs[k])
+	}
+	for _, c := range spec.CacheFrom {
+		args = append(args, "--cache-from", c)
+	}
+	for _, c := range spec.CacheTo {
+		args = append(args, "--cache-to", c)
 	}
 	return append(args, ".")
 }

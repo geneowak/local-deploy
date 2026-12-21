@@ -2,6 +2,7 @@ package deploy_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -270,13 +271,17 @@ func (f *fakeHost) serveHealth(t *testing.T, status int) {
 }
 
 type fakeDocker struct {
-	builds []docker.BuildSpec
+	builds   []docker.BuildSpec
+	platform string // the daemon's; default linux/arm64, like the fake host
+	failWith error  // Build fails with it
 }
 
-func (d *fakeDocker) CheckDaemon(context.Context) error { return nil }
+func (d *fakeDocker) CheckDaemon(context.Context) (string, error) {
+	return cmp.Or(d.platform, "linux/arm64"), nil
+}
 func (d *fakeDocker) Build(_ context.Context, spec docker.BuildSpec, _ io.Writer) error {
 	d.builds = append(d.builds, spec)
-	return nil
+	return d.failWith
 }
 func (d *fakeDocker) InspectSize(context.Context, string) (int64, error) { return 5, nil }
 func (d *fakeDocker) Save(context.Context, string) (io.ReadCloser, error) {

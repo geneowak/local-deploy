@@ -74,6 +74,13 @@ func validateProject(ctx context.Context, con *ui.Console, s Site, allowPublicPo
 
 // buildPlatform returns the platform to build for: the host's, which DEPLOY_PLATFORM must
 // match unless it is "auto".
+// emulationWarning explains that building for platform on a daemon of another
+// architecture is slow (CI-10).
+func emulationWarning(daemon, platform string) string {
+	return fmt.Sprintf("The server is %s but the local Docker is %s: the build runs under QEMU emulation, often 5-20 times slower. "+
+		"Build on a %s machine, or in CI on a native runner such as GitHub's ubuntu-24.04-arm for arm64.", platform, daemon, platform)
+}
+
 func buildPlatform(ctx context.Context, h Host, configured string) (string, error) {
 	if err := config.ValidatePlatform(configured); err != nil {
 		return "", err
@@ -109,7 +116,8 @@ func check(ctx context.Context, d Deps, s Site, opts CheckOptions) error {
 		len(p.buildArgs), len(p.inspect.BackingServices), len(p.inspect.SidecarServices))
 
 	con.Stepf("Checking the local Docker daemon")
-	if err := d.Docker.CheckDaemon(ctx); err != nil {
+	daemon, err := d.Docker.CheckDaemon(ctx)
+	if err != nil {
 		return err
 	}
 
@@ -126,6 +134,9 @@ func check(ctx context.Context, d Deps, s Site, opts CheckOptions) error {
 		return fmt.Errorf("privileged actions (%s): %w", mode, err)
 	}
 	con.Successf("SSH and privileged actions work (%s; build platform %s)", mode, platform)
+	if docker.Emulated(daemon, platform) {
+		con.Warnf("%s", emulationWarning(daemon, platform))
+	}
 
 	con.Stepf("Checking Docker, Docker Compose and nginx on the host")
 	// `docker info` needs the daemon and access to it (the docker group), which deploys

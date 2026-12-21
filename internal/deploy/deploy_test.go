@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -259,5 +260,30 @@ func TestCheck_NeedsDockerAccess(t *testing.T) {
 	err := deploy.Check(t.Context(), e.deps(""), s, deploy.CheckOptions{})
 	if err == nil || !strings.Contains(err.Error(), "cannot use Docker") || !strings.Contains(ui.Hint(err), "init") {
 		t.Fatalf("Check = %v (hint %q)", err, ui.Hint(err))
+	}
+}
+
+// CI-10: cache flags reach docker build, and a build for another architecture warns and,
+// if it fails, says how to set up emulation.
+func TestDeploy_BuildCacheAndEmulation(t *testing.T) {
+	e := newEnv()
+	s := liveSite(t, "spa", e)
+	e.host.serveHealth(t, http.StatusOK)
+	opts := deploy.DeployOptions{Force: true, CacheFrom: []string{"type=gha"}, CacheTo: []string{"type=gha,mode=max"}}
+	if _, err := deploy.Deploy(t.Context(), e.deps(""), s, opts); err != nil {
+		t.Fatal(err)
+	}
+	if b := e.docker.builds[0]; !slices.Equal(b.CacheFrom, opts.CacheFrom) || !slices.Equal(b.CacheTo, opts.CacheTo) {
+		t.Fatalf("build spec = %+v", b)
+	}
+	if strings.Contains(e.out.String(), "emulation") {
+		t.Fatal("a native build warned about emulation")
+	}
+
+	e.docker.platform = "linux/amd64" // the host is linux/arm64
+	e.docker.failWith = errors.New("docker build: exec format error")
+	_, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
+	if !strings.Contains(e.out.String(), "QEMU emulation") || !strings.Contains(ui.Hint(err), "tonistiigi/binfmt") {
+		t.Fatalf("emulated build: err %v (hint %q)\n%s", err, ui.Hint(err), e.out.String())
 	}
 }

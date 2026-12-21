@@ -80,7 +80,7 @@ func (nopProxy) Status(context.Context, proxy.Site) (proxy.Status, error) {
 
 type nopDocker struct{}
 
-func (nopDocker) CheckDaemon(context.Context) error                        { return nil }
+func (nopDocker) CheckDaemon(context.Context) (string, error)              { return "linux/amd64", nil }
 func (nopDocker) Build(context.Context, docker.BuildSpec, io.Writer) error { return nil }
 func (nopDocker) InspectSize(context.Context, string) (int64, error)       { return 1, nil }
 func (nopDocker) Save(context.Context, string) (io.ReadCloser, error) {

@@ -243,6 +243,8 @@ func (inv *invocation) deployCmd() *cobra.Command {
 	c.Flags().BoolVar(&opts.AllowPublicPorts, "allow-public-ports", false, "allow backing services to publish ports beyond 127.0.0.1")
 	c.Flags().BoolVar(&opts.RecreateBacking, "recreate-backing", false, "recreate backing services whose configuration changed (restarts them)")
 	c.Flags().Int("keep-releases", config.DefaultKeepReleases, "number of release images to keep on the server")
+	c.Flags().StringArrayVar(&opts.CacheFrom, "cache-from", nil, "build cache source, passed to docker build; for example type=gha (repeatable)")
+	c.Flags().StringArrayVar(&opts.CacheTo, "cache-to", nil, "build cache destination, passed to docker build; for example type=gha,mode=max (repeatable)")
 	return c
 }
 

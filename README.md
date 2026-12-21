@@ -197,7 +197,7 @@ local-deploy <command> [-e <env>] [flags]
 | `setup <app>` | Add the driver's scaffold to the project. `--with-nginx` also copies the nginx templates to `.deploy/nginx/`; `--force` replaces existing files. |
 | `init` | Prepare the server: Docker, nginx, Certbot, UFW (`--ufw=false` to skip), the privileged helper (`--no-helper` to skip), the site directory and its ports. Safe to re-run; re-running it is also how a site switches to another driver. |
 | `check` | Validate the project and check the server, changing nothing. |
-| `deploy` | Build, ship and switch traffic to a new release. Needs a prior `init`. `--setup-ssl` gets a certificate afterwards. |
+| `deploy` | Build, ship and switch traffic to a new release. Needs a prior `init`. `--setup-ssl` gets a certificate afterwards; `--cache-from`/`--cache-to` pass a build cache to `docker build`. |
 | `status` | Show the live release and where it came from, the last five deploys, rollbacks and destroys, slot health, containers and certificate. `--output json` for scripts. |
 | `logs` | Show container logs: the live slot by default, `--service <name>`, or `--all`; `-f` to follow. |
 | `rollback` | Move traffic back to the previous release, if the driver allows it. |
@@ -358,6 +358,16 @@ otherwise. Notes:
 The image is built for the server's architecture only: `DEPLOY_PLATFORM=auto` reads `uname -m` on the
 server before building. Multi-platform lists are rejected because a single server needs one image, and
 the local Docker image store cannot export multi-platform images.
+
+When the server's architecture differs from your machine's, for example an `arm64` server and an
+`amd64` laptop or CI runner, Docker builds under QEMU emulation, which is often 5 to 20 times slower.
+`check` and `deploy` warn about it. Build on a machine of the server's architecture where you can, or
+in CI on a native runner (GitHub's `ubuntu-24.04-arm`).
+
+`deploy --cache-from <source> --cache-to <destination>` pass a build cache to `docker build`, so CI
+runners that start empty do not rebuild every layer. Examples: `type=gha` and `type=gha,mode=max` on
+GitHub Actions (after `docker/setup-buildx-action`), or `type=local,src=.buildx-cache` and
+`type=local,dest=.buildx-cache` with a cached directory.
 
 ## App drivers
 
