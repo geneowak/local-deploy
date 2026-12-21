@@ -1,0 +1,57 @@
+# local-deploy for GitLab CI: one deploy job for one environment.
+#
+#   include:
+#     - remote: https://raw.githubusercontent.com/geneowak/local-deploy/v0.1.0/templates/gitlab/deploy.yml
+#       inputs:
+#         environment: production
+#         version: v0.1.0
+#
+# Pin the URL and `version` to the same release. The job runs `local-deploy <args>` with
+# the CI config from DEPLOY_CONFIG. Store DEPLOY_CONFIG, DEPLOY_SSH_KEY_FILE and
+# DEPLOY_SSH_KNOWN_HOSTS_FILE as protected File variables scoped to the environment
+# (`local-deploy ci setup --provider gitlab` prints or stores them), and add
+# DEPLOY_SUDO_PASSWORD, masked and protected, only for DEPLOY_PRIVILEGE=sudo.
+#
+# The job runs on protected branches and tags, the only pipelines that get protected
+# variables. To narrow that, redefine `rules:` under the job's name, for example
+#
+#   deploy-production:
+#     rules:
+#       - if: $CI_COMMIT_TAG
+#         when: manual
+#
+# Guide: https://github.com/geneowak/local-deploy/blob/main/docs/ci.md
+spec:
+  inputs:
+    environment:
+      description: The environment to deploy, such as production. Also names the job, deploy-<environment>.
+    version:
+      description: The local-deploy release, such as v0.1.0. It picks the container image.
+    args:
+      description: The command line after `local-deploy`.
+      default: deploy --force
+    stage:
+      description: The pipeline stage of the job.
+      default: deploy
+    docker-version:
+      description: The Docker-in-Docker service that builds the image.
+      default: "29"
+---
+deploy-$[[ inputs.environment ]]:
+  stage: $[[ inputs.stage ]]
+  image: ghcr.io/geneowak/local-deploy:$[[ inputs.version ]]
+  # The build runs in Docker-in-Docker, over TLS.
+  services:
+    - docker:$[[ inputs.docker-version ]]-dind
+  variables:
+    DOCKER_HOST: tcp://docker:2376
+    DOCKER_TLS_CERTDIR: "/certs"
+    DOCKER_TLS_VERIFY: "1"
+    DOCKER_CERT_PATH: "/certs/client"
+  environment: $[[ inputs.environment ]]
+  # One deploy of an environment at a time.
+  resource_group: $[[ inputs.environment ]]
+  rules:
+    - if: $CI_COMMIT_REF_PROTECTED == "true"
+  script:
+    - local-deploy $[[ inputs.args ]] --config "$DEPLOY_CONFIG"

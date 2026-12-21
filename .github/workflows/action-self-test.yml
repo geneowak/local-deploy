@@ -1,0 +1,128 @@
+# Tests the GitHub Action (action.yml) and the release image (Dockerfile.release) with the
+# local-deploy built from this commit. The runner is the deployment host, as in the e2e job.
+name: Action self-test
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  action:
+    name: Deploy through the Action
+    runs-on: ubuntu-24.04
+    env:
+      SITE: ${{ github.workspace }}/../site
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go build -o "$RUNNER_TEMP/local-deploy" .
+
+      - name: Prepare the runner as a deployment host
+        run: |
+          sudo apt-get install -y -qq openssh-server
+          sudo systemctl start ssh
+          sudo useradd -m -s /bin/bash deploy
+          echo 'deploy:self-test-password' | sudo chpasswd
+          sudo usermod -aG sudo deploy
+          ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/id_ed25519"
+          sudo install -d -m 0700 -o deploy -g deploy /home/deploy/.ssh
+          sudo install -m 0600 -o deploy -g deploy "$RUNNER_TEMP/id_ed25519.pub" /home/deploy/.ssh/authorized_keys
+          echo "127.0.0.1 $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" > "$RUNNER_TEMP/known_hosts"
+
+      # A small site, set up and deployed once as from a laptop: with the full-access key
+      # and the sudo password, which init needs.
+      - name: First deploy, as from a laptop
+        run: |
+          mkdir -p "$SITE" && cd "$SITE"
+          printf '%s\n' 'FROM busybox:1.37' 'ARG APP_VERSION=dev' \
+            'RUN mkdir /www && echo "$APP_VERSION" > /www/index.html' \
+            'EXPOSE 8080' 'CMD ["httpd", "-f", "-p", "8080", "-h", "/www"]' > Dockerfile
+          printf '%s\n' 'services:' '  app:' '    build: .' > docker-compose.deploy.yml
+          echo '.env.deploy*' > .dockerignore
+          cat > .env.deploy.production <<EOF
+          DEPLOY_APP=spa
+          DEPLOY_HOST=127.0.0.1
+          DEPLOY_USER=deploy
+          DEPLOY_DOMAIN=app.self-test.test
+          DEPLOY_UFW=false
+          DEPLOY_BUILD_ARGS=APP_VERSION
+          DEPLOY_HEALTH_INITIAL_DELAY=0
+          DEPLOY_SSH_KEY_FILE=$RUNNER_TEMP/id_ed25519
+          DEPLOY_SSH_KNOWN_HOSTS_FILE=$RUNNER_TEMP/known_hosts
+          APP_VERSION=v1
+          EOF
+          chmod 600 .env.deploy.production
+          ld="$RUNNER_TEMP/local-deploy"
+          DEPLOY_SUDO_PASSWORD=self-test-password "$ld" init --force --allow-ci
+          "$ld" deploy --force
+
+      - name: ci setup
+        id: ci
+        working-directory: ${{ env.SITE }}
+        run: |
+          "$RUNNER_TEMP/local-deploy" ci setup --provider github --secret-scope environment --force --allow-ci -o json > "$RUNNER_TEMP/ci.json"
+          secret() { jq -r --arg n "$1" '.ci.secrets[] | select(.name == $n) | .value' "$RUNNER_TEMP/ci.json"; }
+          {
+            for name in DEPLOY_CONFIG DEPLOY_SSH_KEY DEPLOY_SSH_KNOWN_HOSTS; do
+              echo "$name<<END_OF_SECRET"
+              secret "$name"
+              echo "END_OF_SECRET"
+            done
+          } >> "$GITHUB_OUTPUT"
+          jq '.ci.key' "$RUNNER_TEMP/ci.json"
+
+      # The deploy a pipeline runs: the CI config from the input, and the restricted key.
+      - name: Deploy through the Action
+        uses: ./
+        with:
+          binary: ${{ runner.temp }}/local-deploy
+          config: ${{ steps.ci.outputs.DEPLOY_CONFIG }}
+          args: deploy --force
+          working-directory: ${{ env.SITE }}
+        env:
+          DEPLOY_SSH_KEY: ${{ steps.ci.outputs.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ steps.ci.outputs.DEPLOY_SSH_KNOWN_HOSTS }}
+
+      - name: Check the release
+        working-directory: ${{ env.SITE }}
+        env:
+          DEPLOY_SSH_KEY: ${{ steps.ci.outputs.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ steps.ci.outputs.DEPLOY_SSH_KNOWN_HOSTS }}
+          DEPLOY_CONFIG: ${{ steps.ci.outputs.DEPLOY_CONFIG }}
+        run: |
+          printf '%s\n' "$DEPLOY_CONFIG" > "$RUNNER_TEMP/ci.env" && chmod 600 "$RUNNER_TEMP/ci.env"
+          "$RUNNER_TEMP/local-deploy" status --config "$RUNNER_TEMP/ci.env" -o json > "$RUNNER_TEMP/status.json"
+          jq -e '.status.state.active_slot == "green" and .status.privilege == "helper"' "$RUNNER_TEMP/status.json"
+          curl -fsS -H 'Host: app.self-test.test' http://127.0.0.1/ | grep -x v1
+          # Nothing the Action wrote stays behind: the config file is gone.
+          if ls "$RUNNER_TEMP"/local-deploy-config.* 2>/dev/null; then exit 1; fi
+
+      - name: Host diagnostics
+        if: failure()
+        run: |
+          sudo ss -ltnp
+          sudo journalctl -u nginx -n 50 --no-pager || true
+
+  image:
+    name: Release image
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: CGO_ENABLED=0 go build -o local-deploy .
+      - run: docker build -f Dockerfile.release -t local-deploy:self-test .
+      - name: The image has local-deploy, the docker CLI with buildx, and git
+        run: |
+          docker run --rm local-deploy:self-test local-deploy version
+          docker run --rm local-deploy:self-test sh -c 'docker --version && docker buildx version && git --version'

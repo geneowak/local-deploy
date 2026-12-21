@@ -1,0 +1,108 @@
+name: local-deploy
+description: Install a pinned local-deploy release and, optionally, run a command such as `deploy --force`.
+author: geneowak
+branding:
+  icon: upload-cloud
+  color: blue
+
+inputs:
+  version:
+    description: >-
+      The release to install, such as v0.1.0. Required unless `binary` is set. `latest` is
+      accepted, but a pinned version keeps deploys reproducible.
+    required: false
+  config:
+    description: >-
+      The CI config: the content of an env file, usually the DEPLOY_CONFIG secret. It is
+      written to a file only you can read in $RUNNER_TEMP, outside the checkout, and passed
+      as --config.
+    required: false
+  args:
+    description: >-
+      The local-deploy command line to run, such as `deploy --force`. Words are split on
+      spaces; quotes are not interpreted. Empty only installs local-deploy.
+    required: false
+  working-directory:
+    description: The project directory.
+    required: false
+    default: .
+  binary:
+    description: >-
+      Path to a local-deploy binary to use instead of downloading one. For testing
+      local-deploy itself.
+    required: false
+
+runs:
+  using: composite
+  steps:
+    - name: Install local-deploy
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        BINARY: ${{ inputs.binary }}
+        REPO: geneowak/local-deploy
+      run: |
+        set -euo pipefail
+        bin="$RUNNER_TEMP/local-deploy-bin"
+        mkdir -p "$bin"
+        if [ -n "$BINARY" ]; then
+          install -m 0755 "$BINARY" "$bin/local-deploy"
+        else
+          if [ -z "$VERSION" ]; then
+            echo "::error::the local-deploy action needs a version input, such as v0.1.0"
+            exit 2
+          fi
+          if [ "$VERSION" = latest ]; then
+            VERSION=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")
+            VERSION=${VERSION##*/}
+          fi
+          case "$RUNNER_OS" in
+            Linux) os=linux ;;
+            macOS) os=darwin ;;
+            *) echo "::error::local-deploy runs on Linux and macOS runners, not $RUNNER_OS"; exit 2 ;;
+          esac
+          case "$RUNNER_ARCH" in
+            X64) arch=amd64 ;;
+            ARM64) arch=arm64 ;;
+            *) echo "::error::local-deploy runs on x64 and arm64 runners, not $RUNNER_ARCH"; exit 2 ;;
+          esac
+          archive="local-deploy_${VERSION#v}_${os}_${arch}.tar.gz"
+          url="https://github.com/$REPO/releases/download/$VERSION"
+          tmp=$(mktemp -d)
+          curl -fsSL --retry 3 -o "$tmp/$archive" "$url/$archive"
+          curl -fsSL --retry 3 -o "$tmp/checksums.txt" "$url/checksums.txt"
+          # Verify the archive against the release's checksums before running anything from it.
+          want=$(awk -v f="$archive" '$2 == f { print $1 }' "$tmp/checksums.txt")
+          if command -v sha256sum >/dev/null; then
+            got=$(sha256sum "$tmp/$archive" | cut -d' ' -f1)
+          else
+            got=$(shasum -a 256 "$tmp/$archive" | cut -d' ' -f1)
+          fi
+          if [ -z "$want" ] || [ "$want" != "$got" ]; then
+            echo "::error::checksum mismatch for $archive (want ${want:-none}, got $got)"
+            exit 1
+          fi
+          tar -xzf "$tmp/$archive" -C "$tmp"
+          install -m 0755 "$tmp/local-deploy" "$bin/local-deploy"
+          rm -rf "$tmp"
+        fi
+        echo "$bin" >> "$GITHUB_PATH"
+        "$bin/local-deploy" version
+
+    - name: Run local-deploy
+      if: inputs.args != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        ARGS: ${{ inputs.args }}
+        CONFIG: ${{ inputs.config }}
+      run: |
+        set -euo pipefail
+        read -r -a argv <<< "$ARGS"
+        if [ -n "$CONFIG" ]; then
+          config=$(umask 077 && mktemp "$RUNNER_TEMP/local-deploy-config.XXXXXX")
+          trap 'rm -f "$config"' EXIT
+          printf '%s\n' "$CONFIG" > "$config"
+          argv+=(--config "$config")
+        fi
+        "$RUNNER_TEMP/local-deploy-bin/local-deploy" "${argv[@]}"

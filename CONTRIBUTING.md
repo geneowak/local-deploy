@@ -33,6 +33,7 @@ CI runs these on every pull request. Run them before pushing:
 gofmt -s -l .                  # must print nothing
 go vet ./...
 go tool staticcheck ./...
+go tool actionlint             # the workflows in .github/workflows
 go tool govulncheck ./...
 go test -race -cover ./...
 go test -tags=nginx -run 'TestNginxSyntax|TestHelperAsRoot' ./internal/...   # needs Docker
@@ -47,6 +48,11 @@ go test -tags=e2e -timeout 40m -v ./e2e                      # Ubuntu 24.04
 E2E_BASE=debian:12 go test -tags=e2e -timeout 40m -v ./e2e   # or ubuntu:22.04
 E2E_KEEP=1 go test -tags=e2e -timeout 40m -v ./e2e           # keep the container if it fails
 ```
+
+`action.yml` (the GitHub Action), `templates/gitlab/deploy.yml` (the GitLab CI template) and
+`Dockerfile.release` (the container image) are tested by the *Action self-test* workflow, which
+deploys a site through the Action with a key from `ci setup`. Locally, `go test .` checks that they
+parse and agree with the workflows `ci setup` generates.
 
 CI runs it on the `ubuntu-22.04` and `ubuntu-24.04` runners, with the runner itself as the host.
 See the comment at the top of `e2e/e2e_test.go` for running it against another host.
