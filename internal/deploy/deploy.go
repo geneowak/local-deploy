@@ -15,6 +15,7 @@ import (
 	"github.com/geneowak/local-deploy/internal/config"
 	"github.com/geneowak/local-deploy/internal/docker"
 	"github.com/geneowak/local-deploy/internal/driver"
+	"github.com/geneowak/local-deploy/internal/helper"
 	"github.com/geneowak/local-deploy/internal/ui"
 )
 
@@ -80,6 +81,9 @@ func Deploy(ctx context.Context, d Deps, s Site, opts DeployOptions) error {
 	st, err := loadSite(ctx, d.Host, s)
 	if err != nil {
 		return err
+	}
+	if _, err := d.Host.Privileged(ctx, helper.Version, nil, nil); err != nil {
+		return fmt.Errorf("the deploy cannot run its root actions: %w", err)
 	}
 	claimed, err := checkPeers(ctx, d.Host, cfg)
 	if err != nil {
@@ -228,7 +232,8 @@ func (r *release) runRelease(ctx context.Context) error {
 	}
 	r.d.Console.Stepf("Running the release command: %s", cmd)
 	run := releaseCompose(r.s.dir(), r.image, string(r.slot)).String("run", "--rm", "--no-deps", "-T", r.slot.Service(), "sh", "-c", cmd)
-	out, err := r.d.Host.Run(ctx, run+" 2>&1")
+	// Its stdout is shown; stderr, where compose reports progress, only in the error.
+	out, err := r.d.Host.Run(ctx, run)
 	if err != nil {
 		return ui.WithHint(fmt.Errorf("release command failed: %w", err),
 			"nothing switched; fix the command or set DEPLOY_RELEASE_CMD (none disables it)")

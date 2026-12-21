@@ -464,7 +464,8 @@ An older release may not work with a database that a newer one migrated, so driv
 
 - **forbidden** (`laravel`): every release migrates; `rollback` always refuses. Fix forward with a new deploy.
 - **guarded** (`go`, `generic`): refused unless `DEPLOY_DISABLE_ROLLBACK=false` is set **and** `--force` is
-  passed. Opt in only if every release can run against the previous release's schema.
+  passed, and then it still asks you to confirm the migration risk at a terminal, so it never runs
+  unattended. Opt in only if every release can run against the previous release's schema.
 - **allowed** (`spa`): an instant, health-checked switch back. `DEPLOY_DISABLE_ROLLBACK=true` blocks it.
 
 ### Destroy, then cleanup

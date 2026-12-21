@@ -31,7 +31,10 @@ type Conn interface {
 // App is the program's environment: its streams and the external systems it uses. New
 // returns the real ones; tests replace fields with fakes.
 type App struct {
-	In        io.Reader
+	In io.Reader
+	// Terminal reports whether In is a terminal. Without one nothing prompts: a needed
+	// confirmation fails with a hint naming the flag, instead of reading EOF as "no".
+	Terminal  bool
 	Out       io.Writer // command output: status, logs, lists
 	Err       io.Writer // progress, prompts and warnings
 	Dir       string    // project directory; empty means the working directory
@@ -48,6 +51,7 @@ type App struct {
 func New() *App {
 	return &App{
 		In:        os.Stdin,
+		Terminal:  ui.IsTerminal(os.Stdin),
 		Out:       os.Stdout,
 		Err:       os.Stderr,
 		LookupEnv: os.LookupEnv,
@@ -79,7 +83,7 @@ type invocation struct {
 // start applies the global flags; it runs before every command.
 func (inv *invocation) start() {
 	inv.con = ui.NewConsole(inv.Err, inv.noTTY)
-	inv.prompt = ui.NewPrompter(inv.In, inv.Err, !inv.noTTY)
+	inv.prompt = ui.NewPrompter(inv.In, inv.Err, inv.Terminal && !inv.noTTY)
 }
 
 // site loads the env file and resolves the site it describes. overrides are DEPLOY_*

@@ -39,5 +39,38 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      # Renders every driver's templates and runs `nginx -t` in the oldest and newest supported nginx images.
+      # Renders every driver's templates and runs `nginx -t` in the oldest and newest supported
+      # nginx images, and runs the privileged helper as root against them.
       - run: go test -tags=nginx -run 'TestNginxSyntax|TestHelperAsRoot' -v ./...
+
+  e2e:
+    name: End-to-end on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      # The runner is the deployment host: a `deploy` user whose sudo needs a password, as on
+      # a fresh server, reachable over SSH on localhost with a pinned host key.
+      - name: Prepare the runner as a deployment host
+        run: |
+          sudo apt-get install -y -qq openssh-server
+          sudo systemctl start ssh
+          sudo useradd -m -s /bin/bash deploy
+          echo 'deploy:e2e-ci-password' | sudo chpasswd
+          sudo usermod -aG sudo deploy
+          ssh-keygen -q -t ed25519 -N '' -f "$RUNNER_TEMP/id_ed25519"
+          sudo install -d -m 0700 -o deploy -g deploy /home/deploy/.ssh
+          sudo install -m 0600 -o deploy -g deploy "$RUNNER_TEMP/id_ed25519.pub" /home/deploy/.ssh/authorized_keys
+          echo "127.0.0.1 $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" > "$RUNNER_TEMP/known_hosts"
+      - run: go test -tags=e2e -count=1 -timeout 40m -v ./e2e
+        env:
+          E2E_HOST: 127.0.0.1
+          E2E_KEY_FILE: ${{ runner.temp }}/id_ed25519
+          E2E_KNOWN_HOSTS_FILE: ${{ runner.temp }}/known_hosts
+          E2E_SUDO_PASSWORD: e2e-ci-password

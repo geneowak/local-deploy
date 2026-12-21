@@ -93,10 +93,11 @@ func newTestApp(t *testing.T, dir, input string, env map[string]string) *testApp
 	t.Helper()
 	ta := &testApp{out: &bytes.Buffer{}, err: &bytes.Buffer{}, conn: &fakeConn{}}
 	ta.App = &App{
-		In:  strings.NewReader(input),
-		Out: ta.out,
-		Err: ta.err,
-		Dir: dir,
+		In:       strings.NewReader(input),
+		Terminal: input != "", // answers stand for a user at a terminal
+		Out:      ta.out,
+		Err:      ta.err,
+		Dir:      dir,
 		LookupEnv: func(k string) (string, bool) {
 			v, ok := env[k]
 			return v, ok
@@ -346,5 +347,17 @@ func TestEnvFileInGitGetsHint(t *testing.T) {
 	err = newTestApp(t, dir, "", nil).Run(t.Context(), []string{"check"})
 	if !errors.Is(err, config.ErrEnvFileTracked) || !strings.Contains(ui.Hint(err), "git rm --cached .env.deploy.production") {
 		t.Fatalf("tracked: %v (hint %q)", err, ui.Hint(err))
+	}
+}
+
+// Without a terminal nothing prompts, even if stdin has data: a needed confirmation fails
+// with the flag to pass, instead of reading the input or EOF as an answer.
+func TestNoTerminalNeverPrompts(t *testing.T) {
+	dir := project(t, "spa", "production")
+	ta := newTestApp(t, dir, "y\n", nil)
+	ta.Terminal = false
+	err := ta.Run(t.Context(), []string{"deploy"})
+	if !errors.Is(err, ui.ErrNotInteractive) || !strings.Contains(ui.Hint(err), "--force") {
+		t.Fatalf("deploy without a terminal = %v (hint %q)", err, ui.Hint(err))
 	}
 }
