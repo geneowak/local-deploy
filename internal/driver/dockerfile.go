@@ -14,13 +14,24 @@ func ParseDockerfileArgs(dockerfile string) map[string]bool {
 			continue
 		}
 		for _, decl := range splitDeclarations(line[len(fields[0]):]) {
-			name, _, _ := strings.Cut(decl, "=")
-			if name != "" {
+			if name, _, _ := strings.Cut(decl, "="); isArgName(name) {
 				args[name] = true
 			}
 		}
 	}
 	return args
+}
+
+// isArgName reports whether s is a variable name: a letter or underscore, then letters,
+// digits or underscores.
+func isArgName(s string) bool {
+	for i, c := range s {
+		letter := c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+		if !letter && (i == 0 || c < '0' || c > '9') {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // logicalLines joins backslash-continued lines and drops comment lines.

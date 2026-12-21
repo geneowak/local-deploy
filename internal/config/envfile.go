@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/compose-spec/compose-go/v2/dotenv"
 )
@@ -50,6 +51,11 @@ func ParseEnvBytes(data []byte) (map[string]string, error) {
 	parsed, err := dotenv.ParseWithLookup(bytes.NewReader(data), isolatedLookup)
 	if err != nil {
 		return nil, err
+	}
+	for k := range parsed {
+		if k == "" || strings.ContainsFunc(k, unicode.IsSpace) {
+			return nil, fmt.Errorf("invalid variable name %q", k)
+		}
 	}
 	return parsed, nil
 }
@@ -125,9 +131,9 @@ func formatEnvValue(val string) string {
 	if isSafeUnquoted(val) {
 		return val
 	}
-	// If value contains '$' or '"' or '\' without single quotes or control chars,
-	// single quotes preserve literal characters cleanly (e.g. bcrypt '$2y$10$...').
-	if !strings.ContainsAny(val, "'\n\r\t") {
+	// Single quotes keep everything literal (e.g. bcrypt '$2y$10$...'), except that the
+	// parser still treats a backslash as an escape there, so values with one need double quotes.
+	if !strings.ContainsAny(val, "'\\\n\r\t") {
 		return "'" + val + "'"
 	}
 	var b strings.Builder
