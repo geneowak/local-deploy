@@ -219,6 +219,27 @@ func TestDriversAndVersion(t *testing.T) {
 	}
 }
 
+// The workflows `ci setup` writes pin the release the binary came from, also when it was
+// installed with `go install …@v0.3.0`.
+func TestReleaseVersion(t *testing.T) {
+	for v, want := range map[string]string{
+		"v0.3.0":                             "v0.3.0",
+		"v1.2.0-rc.1":                        "v1.2.0-rc.1",
+		"(devel)":                            "",
+		"":                                   "",
+		"v0.0.0-20261221152122-0123456789ab": "",
+		"v0.0.0-20261221152122-0123456789ab+dirty": "",
+		"v0.3.1-0.20261221152122-0123456789ab":     "",
+	} {
+		if got := releaseVersion(&debug.BuildInfo{Main: debug.Module{Version: v}}); got != want {
+			t.Errorf("releaseVersion(%q) = %q, want %q", v, got, want)
+		}
+	}
+	if got := releaseVersion(nil); got != "" {
+		t.Errorf("releaseVersion(nil) = %q", got)
+	}
+}
+
 func TestEnvironmentSelection(t *testing.T) {
 	one := project(t, "spa", "production")
 	ta := newTestApp(t, one, "", nil)

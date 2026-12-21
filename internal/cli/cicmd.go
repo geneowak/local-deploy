@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -251,13 +252,15 @@ func (inv *invocation) secretScope(ctx context.Context, flag, env string) string
 }
 
 func (inv *invocation) writeWorkflow(s deploy.Site, setup ci.Setup, ready *deploy.CIReadiness) (string, error) {
+	info, _ := debug.ReadBuildInfo()
+	release := releaseVersion(info)
 	w := ci.Workflow{
 		Provider: setup.Provider, Scope: setup.Scope, Env: setup.Env,
-		Version: version, ActionRef: version,
+		Version: release, ActionRef: release,
 		ARM64: ready.Platform == "linux/arm64",
 		Sudo:  setup.SudoPassword != "",
 	}
-	if version == "" {
+	if release == "" {
 		w.Version, w.ActionRef = "latest", "main"
 		inv.con.Warnf("This is a development build, so the workflow installs the latest release. Pin it to a version before relying on it.")
 	}

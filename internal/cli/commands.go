@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"runtime/debug"
 	"strings"
 	"text/tabwriter"
@@ -134,6 +135,26 @@ func (inv *invocation) versionCmd() *cobra.Command {
 			fmt.Fprintln(inv.Out, versionString(info))
 		},
 	}
+}
+
+// releaseTag matches release versions such as v0.1.0 or v1.2.0-rc.1, and pseudoVersion the
+// versions Go gives untagged commits (v0.0.0-20261222101500-1a2b3c4d5e6f).
+var (
+	releaseTag    = regexp.MustCompile(`^v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$`)
+	pseudoVersion = regexp.MustCompile(`\d{14}-[0-9a-f]{12}$`)
+)
+
+// releaseVersion is the release this binary was built from: the version set at build time,
+// or the module version of `go install …@v0.1.0`. It is "" for a development build.
+func releaseVersion(info *debug.BuildInfo) string {
+	v := version
+	if v == "" && info != nil {
+		v = info.Main.Version
+	}
+	if !releaseTag.MatchString(v) || pseudoVersion.MatchString(v) {
+		return ""
+	}
+	return v
 }
 
 // versionString describes the build: the release version, or the module version for
