@@ -611,7 +611,9 @@ runners, the security model and troubleshooting.
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/architecture.md](docs/architecture.md). New drivers
-start from [docs/writing-a-driver.md](docs/writing-a-driver.md).
+start from [docs/writing-a-driver.md](docs/writing-a-driver.md). Changes are listed in
+[CHANGELOG.md](CHANGELOG.md); everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes.
 
 ## License
 

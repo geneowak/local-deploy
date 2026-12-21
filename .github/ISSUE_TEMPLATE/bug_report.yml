@@ -1,0 +1,61 @@
+name: Bug report
+description: Something local-deploy did wrong, or a confusing error.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        **Before pasting anything, remove hostnames, IP addresses, domains you would rather not
+        share, keys and secrets. Never attach an `.env.deploy.*` file.** Security problems go
+        through the Security tab instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The command line and its full output, with `-v`. With `--output json`, the result object helps too.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: local-deploy version
+      description: The output of `local-deploy version`.
+      placeholder: local-deploy v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Your machine or CI runner
+      description: OS, architecture and Docker version, or the CI provider and runner image.
+      placeholder: macOS 15 arm64, Docker 29.1 / GitHub ubuntu-24.04
+    validations:
+      required: true
+  - type: input
+    id: server
+    attributes:
+      label: Server
+      description: Distribution, architecture, and the nginx and Docker versions (`nginx -v`, `docker version`).
+      placeholder: Ubuntu 24.04 x86_64, nginx 1.24, Docker 29.1
+    validations:
+      required: true
+  - type: dropdown
+    id: driver
+    attributes:
+      label: App driver (DEPLOY_APP)
+      options: [laravel, spa, go, generic, not relevant]
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: The relevant part of docker-compose.deploy.yml, `local-deploy status`, or steps to reproduce on a fresh server.

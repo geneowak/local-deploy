@@ -1,0 +1,47 @@
+# Changelog
+
+All notable changes to `local-deploy` are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/). Before v1, a minor release (v0.2.0) may change
+settings or behaviour; its entry says how to upgrade.
+
+## [Unreleased]
+
+The first release, v0.1.0.
+
+### Added
+
+- Zero-downtime blue/green deploys of a Docker Compose app to one server over SSH: the image is
+  built locally, shipped (`docker save` stream, or a resumable file with `DEPLOY_TRANSFER_MODE=file`),
+  started in the idle slot, health-checked, and only then switched to in nginx. A failed
+  release is undone and the live one keeps serving.
+- Commands: `drivers`, `setup`, `init`, `check`, `deploy`, `status`, `logs`, `rollback`, `ssl`,
+  `destroy`, `cleanup`, `version`, and the optional `ci setup`, `ci rotate`, `ci list` and
+  `ci revoke`.
+- App drivers `laravel`, `spa`, `go` and `generic`, with scaffolds whose containers run as
+  non-root users on port 8080, nginx templates, build-arg prefixes and rollback rules. Laravel
+  runs migrations once per release, before the new container starts.
+- Settings in `.env.deploy.<env>` files (`DEPLOY_*`), refused when git tracks them or the
+  image build could include them. The app's runtime env goes to the server's `shared/.env`
+  (mode 0600), merged over what was there; `DEPLOY_ENV_UNSET` removes keys.
+- Several sites on one server, each with its own directory, loopback ports and lock. A
+  catch-all server block answers names that no site serves.
+- Let's Encrypt certificates through Certbot's webroot, renewed automatically.
+- Least privilege on the server: after `init`, deploys need no sudo password. A root-owned
+  helper performs their few root actions and validates every argument (`DEPLOY_PRIVILEGE`).
+- SSH: host keys always verified (pinned in CI with `DEPLOY_SSH_KNOWN_HOSTS`), keys only,
+  `ssh-agent`, `~/.ssh/config` for `DEPLOY_HOST`, and one `ProxyJump` hop.
+- Traceable releases: images are tagged `<time>-<commit>`, and `status` shows where the live
+  release came from and the last deploys, rollbacks and destroys (`history.jsonl`).
+- Deploys from CI, optional: CI rules (`--allow-ci`, `--confirm-domain`), stable exit codes,
+  `--output json`, GitHub log groups, annotations and job summaries, GitLab sections, and build
+  cache flags. `ci setup` creates a deploy key restricted to one site's ports, and can store
+  the secrets with `gh` or `glab` and write the workflow.
+- A GitHub Action (`uses: geneowak/local-deploy@v0`), a GitLab CI template, and the image
+  `ghcr.io/geneowak/local-deploy` for both architectures.
+- Releases for Linux and macOS on amd64 and arm64, with checksums, SBOMs, a keyless cosign
+  signature, and build provenance attestations. The Action verifies the signature before it
+  runs a download.
+- Supported servers: Ubuntu 22.04 and 24.04, Debian 12; tested end to end on each.
+
+[Unreleased]: https://github.com/geneowak/local-deploy/commits/main

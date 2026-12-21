@@ -1,0 +1,31 @@
+name: Feature or driver request
+description: Something local-deploy should do, or a framework it should support.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+      description: >-
+        The command, setting or behaviour you have in mind. For a new driver: the framework, its
+        runtime image, health path, build args, and whether a rollback is safe after a release.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Workarounds you use now, or other ways to solve it.
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to implement this (see CONTRIBUTING.md and docs/writing-a-driver.md).

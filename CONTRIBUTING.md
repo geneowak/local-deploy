@@ -1,11 +1,12 @@
 # Contributing
 
-Thank you for helping. Bug reports, fixes, docs and new drivers are all welcome.
+Thank you for helping. Bug reports, fixes, docs and new drivers are all welcome. Everyone taking part
+follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Before you start
 
 - For a bug, open an issue with the command you ran, the output (with `-v`), your OS, and the
-  server's Ubuntu and nginx versions. **Remove hostnames, IPs and secrets** from what you paste, and
+  server's distribution and nginx versions. **Remove hostnames, IPs and secrets** from what you paste, and
   never attach an `.env.deploy.*` file.
 - For a new feature or driver, open an issue first so we can agree on the shape before you write it.
 - Security problems: do not open a public issue. Use GitHub's private vulnerability reporting
@@ -89,9 +90,11 @@ go test ./internal/driver -run '^$' -fuzz FuzzParseDockerfileArgs -fuzztime 1m
 
 ## Commits and pull requests
 
-- Keep one logical change per commit, with a message in the form `area: what changed`, for example
-  `drivers/laravel: create the SQLite directory`.
-- Update the README and docs in the same pull request when behaviour changes.
+- Keep one logical change per commit, with a message in the form `type(area): what changed`, for
+  example `fix(drivers): create Laravel's SQLite directory`. The type is `feat`, `fix`, `docs`,
+  `refactor`, `test`, `build`, `ci` or `chore`; release notes are grouped by it.
+- Update the README and docs in the same pull request when behaviour changes, and add a line to
+  `CHANGELOG.md` under *Unreleased* for anything a user would notice.
 - Every pull request must pass CI.
 
 ## Env files

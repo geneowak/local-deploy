@@ -37,7 +37,7 @@ Owned by the deploy user. `init` creates it; `deploy` fills it.
 | `data/` | Your bind-mounted data, such as `data/storage` (Laravel) or SQLite files. The driver's paths are created with the owner and mode it declares, without a recursive `chown`. |
 | `.deploy.lock` | The site lock: one command changes the site at a time. |
 | `shared/.env.next`, `docker-compose.yml.next`, `docker-compose.release.yml` | Only during a deploy: the next release's files. They replace the live ones after the commit, and are removed if the deploy fails. |
-| `.tmp-image.tar.gz` | Only during a deploy with `DEPLOY_TRANSFER=file`: the image upload, resumable. |
+| `.tmp-image.tar.gz` | Only during a deploy with `DEPLOY_TRANSFER_MODE=file`: the image upload, resumable. |
 
 Docker objects: the compose project is named after the site (`example_com`), so Compose names its
 containers `example_com-app-blue-1` and so on, and its network and volumes `example_com_…`. Images are tagged `example_com-app:<time>-<commit>`; the

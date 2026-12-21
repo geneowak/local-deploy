@@ -156,3 +156,51 @@ func readYAML(t *testing.T, name string, v any) {
 		t.Fatalf("%s: %v", name, err)
 	}
 }
+
+// GitHub shows a broken issue form as a plain text box, without saying why.
+func TestIssueForms(t *testing.T) {
+	forms, err := filepath.Glob(".github/ISSUE_TEMPLATE/*.yml")
+	if err != nil || len(forms) < 3 {
+		t.Fatalf("issue templates = %v, %v", forms, err)
+	}
+	for _, f := range forms {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Base(f) == "config.yml" {
+			var config struct {
+				BlankIssuesEnabled bool                                `yaml:"blank_issues_enabled"`
+				ContactLinks       []struct{ Name, URL, About string } `yaml:"contact_links"`
+			}
+			if err := yaml.Unmarshal(data, &config); err != nil || len(config.ContactLinks) == 0 {
+				t.Errorf("%s: %v, %+v", f, err, config)
+			}
+			continue
+		}
+		var form struct {
+			Name, Description string
+			Body              []struct {
+				Type, ID   string
+				Attributes struct{ Label, Value string }
+			}
+		}
+		if err := yaml.Unmarshal(data, &form); err != nil {
+			t.Errorf("%s: %v", f, err)
+			continue
+		}
+		if form.Name == "" || form.Description == "" || len(form.Body) == 0 {
+			t.Errorf("%s: an issue form needs name, description and body", f)
+		}
+		ids := map[string]bool{}
+		for _, field := range form.Body {
+			if field.Type == "markdown" {
+				continue
+			}
+			if field.ID == "" || field.Attributes.Label == "" || ids[field.ID] {
+				t.Errorf("%s: field %+v needs a unique id and a label", f, field)
+			}
+			ids[field.ID] = true
+		}
+	}
+}
