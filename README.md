@@ -204,6 +204,8 @@ local-deploy <command> [-e <env>] [flags]
 | `ssl` | Get or renew a Let's Encrypt certificate and serve the site over HTTPS. Certbot answers the challenge from a webroot, so it never edits nginx files, and reloads nginx after each automatic renewal. |
 | `destroy` | Take the site offline but keep its data, so that `deploy` brings it back. |
 | `cleanup` | After `destroy`, permanently delete the site's volumes, data and certificates. |
+| `ci setup --provider github\|gitlab` | Optional, for [deploys from CI](#deploying-from-ci): create a deploy key that can only reach this site, and print the secrets a pipeline needs. `--apply` stores them with `gh` or `glab`; `--write-workflow` writes the workflow file. |
+| `ci rotate`, `ci list`, `ci revoke <date>\|--all` | Replace, show or remove the site's CI deploy keys. |
 | `version` | Print the version. |
 
 Global flags:
@@ -213,7 +215,7 @@ Global flags:
 | `-e, --env <env>` | Load `.env.deploy.<env>`. |
 | `-c, --config <path>` | Load this env file instead. |
 | `-v, --verbose` | Stream `docker build` output. |
-| `-o, --output json` | When the command ends, print a result object on stdout: `command`, `ok`, `exit_code`, `error`, `hint`, `domain`, `release` (slot, image, commit, …), `status` (from `status`), `warnings`, `duration_ms`. Progress stays on stderr. For `check`, `init`, `deploy`, `status`, `rollback`, `ssl`, `destroy` and `cleanup`. |
+| `-o, --output json` | When the command ends, print a result object on stdout: `command`, `ok`, `exit_code`, `error`, `hint`, `domain`, `release` (slot, image, commit, …), `status` (from `status`), `warnings`, `duration_ms`. Progress stays on stderr. For `check`, `init`, `deploy`, `status`, `rollback`, `ssl`, `destroy`, `cleanup` and the `ci` commands (`ci` holds their outcome). |
 | `--no-tty` | Never prompt, plain output. The default in CI. |
 | `--lock-timeout <duration>` | Wait this long for another operation on the same site to finish, for example `10m`. Without it, a second command fails at once; in CI it waits 10 minutes. |
 
@@ -223,7 +225,7 @@ lists every flag.
 
 In CI (`CI`, `GITHUB_ACTIONS` or `GITLAB_CI` set to `true`), a few more rules apply:
 
-- `init` and `ssl` refuse to run unless `--allow-ci` is passed.
+- `init`, `ssl` and the `ci` commands refuse to run unless `--allow-ci` is passed.
 - `destroy` and `cleanup` need `--confirm-domain=<domain>`, and `cleanup` also needs
   `DEPLOY_ALLOW_CI_CLEANUP=true` in the env file.
 - The server's host key must be pinned with `DEPLOY_SSH_KNOWN_HOSTS`.
@@ -558,7 +560,10 @@ or `--force` skips that):
 
 ## Deploying from CI
 
-Local deploys are the main use, but `deploy` also runs from CI:
+Local deploys are the main use, but `deploy` also runs from CI. After the first local deploy,
+`local-deploy ci setup -e production --provider github` (or `gitlab`) prepares it: a deploy key
+restricted to this site, the CI config (the env file without credentials and runtime secrets), the
+host key pin, and with `--write-workflow` a workflow file. By hand, the rules are:
 
 - Store the whole env file as a CI secret, write it to a temporary file **outside** the checkout, and
   pass it with `--config`.

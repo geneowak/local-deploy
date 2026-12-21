@@ -14,7 +14,7 @@ import (
 
 // jsonCommands are the commands that --output json supports: those that act on a site.
 // The others print text that is their result.
-var jsonCommands = []string{"check", "init", "deploy", "status", "rollback", "ssl", "destroy", "cleanup"}
+var jsonCommands = []string{"check", "init", "deploy", "status", "rollback", "ssl", "destroy", "cleanup", "ci setup", "ci rotate", "ci list", "ci revoke"}
 
 // result is what a command reports when it ends (CI-09). --output json prints it on
 // stdout; in GitHub Actions it is also the job summary.
@@ -27,6 +27,7 @@ type result struct {
 	Domain     string               `json:"domain,omitempty"`
 	Release    *liveRelease         `json:"release,omitempty"` // after deploy and rollback
 	Status     *deploy.StatusReport `json:"status,omitempty"`  // from status
+	CI         *ciReport            `json:"ci,omitempty"`      // from the ci commands
 	Warnings   []string             `json:"warnings"`
 	DurationMS int64                `json:"duration_ms"`
 }
@@ -84,6 +85,7 @@ func (inv *invocation) result(err error, code int, took time.Duration) result {
 		ExitCode:   code,
 		Domain:     inv.domain,
 		Status:     inv.status,
+		CI:         inv.ciReport,
 		Warnings:   []string{},
 		DurationMS: took.Milliseconds(),
 	}

@@ -1,0 +1,30 @@
+Creates a deploy key for this site and adds it to the deploy user's authorized_keys.
+The key can run commands and open tunnels only to the site's two health ports.
+Then it prints what to store in CI: the CI config (the env file without credentials
+and, unless --full, without runtime variables, which stay on the server), the key and
+the server's host key. The private key is shown once and saved nowhere.
+
+--apply stores them with gh or glab instead, after asking. --write-workflow writes
+.github/workflows/deploy-<env>.yml or .gitlab/deploy-<env>.yml.
+
+Usage:
+  local-deploy ci setup [flags]
+
+Flags:
+      --allow-ci              run in CI, which ci commands refuse by default
+      --apply                 store the secrets with gh or glab
+      --force                 skip the confirmations
+      --full                  keep the app's runtime variables in the CI config (secrets model B)
+  -h, --help                  help for setup
+      --privilege string      privilege mode for CI deploys, helper or sudo (default: DEPLOY_PRIVILEGE)
+      --provider string       github or gitlab (required)
+      --secret-scope string   GitHub only: environment, repository, or auto (environment where GitHub offers it) (default "auto")
+      --write-workflow        write the workflow file for this environment
+
+Global Flags:
+  -c, --config string           env file to load instead of .env.deploy.<env>
+  -e, --env string              environment: loads .env.deploy.<env>
+      --lock-timeout duration   wait this long for another operation on the site to finish (10m in CI)
+      --no-tty                  never prompt; plain output (default in CI)
+  -o, --output string           text, or json: a result object on stdout when the command ends (default "text")
+  -v, --verbose                 stream docker build output

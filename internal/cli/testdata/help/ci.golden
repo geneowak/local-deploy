@@ -1,0 +1,27 @@
+Deploys from CI are optional: local deploys work the same without them.
+
+Run these on your machine, after the first deploy. `ci setup` creates a deploy key that can
+only reach this site, and prints the secrets a pipeline needs (or stores them with --apply).
+Guide: https://github.com/geneowak/local-deploy/blob/main/docs/ci.md
+
+Usage:
+  local-deploy ci [command]
+
+Available Commands:
+  list        Show the CI deploy keys installed for the site
+  revoke      Remove the site's CI deploy keys created on a date, or all of them
+  rotate      Replace the site's CI deploy keys with a new one, and print or store the secrets again
+  setup       Create a CI deploy key and the secrets for one environment
+
+Flags:
+  -h, --help   help for ci
+
+Global Flags:
+  -c, --config string           env file to load instead of .env.deploy.<env>
+  -e, --env string              environment: loads .env.deploy.<env>
+      --lock-timeout duration   wait this long for another operation on the site to finish (10m in CI)
+      --no-tty                  never prompt; plain output (default in CI)
+  -o, --output string           text, or json: a result object on stdout when the command ends (default "text")
+  -v, --verbose                 stream docker build output
+
+Use "local-deploy ci [command] --help" for more information about a command.

@@ -4,6 +4,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -12,9 +13,10 @@ var update = flag.Bool("update", false, "rewrite the golden files in testdata")
 // TestHelp_Golden pins the help text of every command, so changes to the command line
 // show up in review. Run `go test -update` after an intended change.
 func TestHelp_Golden(t *testing.T) {
-	commands := []string{"", "setup", "drivers", "check", "init", "deploy", "status", "rollback", "ssl", "logs", "destroy", "cleanup", "version"}
+	commands := []string{"", "setup", "drivers", "check", "init", "deploy", "status", "rollback", "ssl", "logs", "destroy", "cleanup",
+		"ci", "ci setup", "ci rotate", "ci list", "ci revoke", "version"}
 	for _, cmd := range commands {
-		name := cmd
+		name := strings.ReplaceAll(cmd, " ", "-")
 		if name == "" {
 			name = "root"
 		}
@@ -22,7 +24,7 @@ func TestHelp_Golden(t *testing.T) {
 			ta := newTestApp(t, t.TempDir(), "", nil)
 			args := []string{"--help"}
 			if cmd != "" {
-				args = []string{cmd, "--help"}
+				args = append(strings.Fields(cmd), "--help")
 			}
 			if err := ta.Run(t.Context(), args); err != nil {
 				t.Fatal(err)

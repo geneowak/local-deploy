@@ -118,15 +118,18 @@ func MergeServerEnv(existing, incoming map[string]string, hook MergeHook, unset 
 	return res
 }
 
-// FormatEnvFile renders a deterministic, sorted .env file that round-trips losslessly
-// through ParseEnvBytes without unexpected variable expansion or comment truncation.
-func FormatEnvFile(env map[string]string) string {
-	clean := stripDeployKeys(env)
+// FormatEnvFile renders the app env without DEPLOY_* keys, for the server's shared/.env:
+// a deterministic, sorted file that round-trips losslessly through ParseEnvBytes without
+// unexpected variable expansion or comment truncation.
+func FormatEnvFile(env map[string]string) string { return FormatEnv(stripDeployKeys(env)) }
+
+// FormatEnv renders every key of env like FormatEnvFile, DEPLOY_* keys included.
+func FormatEnv(env map[string]string) string {
 	var b strings.Builder
-	for _, k := range slices.Sorted(maps.Keys(clean)) {
+	for _, k := range slices.Sorted(maps.Keys(env)) {
 		b.WriteString(k)
 		b.WriteByte('=')
-		b.WriteString(formatEnvValue(clean[k]))
+		b.WriteString(formatEnvValue(env[k]))
 		b.WriteByte('\n')
 	}
 	return b.String()

@@ -189,6 +189,19 @@ func lookupSetting(key string) (setting, bool) {
 	return settings[i], true
 }
 
+// CredentialKeys returns the keys that authenticate to the server: the settings that may
+// come from the process environment, except DEPLOY_USER. CI keeps them in secrets of their
+// own, out of the CI config.
+func CredentialKeys() []string {
+	var keys []string
+	for _, s := range settings {
+		if s.Env && s.Key != "DEPLOY_USER" {
+			keys = append(keys, s.Key)
+		}
+	}
+	return keys
+}
+
 // SecretKeys returns the keys whose values must never be printed.
 func SecretKeys() []string {
 	var keys []string

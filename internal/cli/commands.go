@@ -60,7 +60,7 @@ Never commit these files: they hold server details and secrets.`,
 	}
 	for _, c := range []*cobra.Command{
 		inv.checkCmd(), inv.initCmd(), inv.deployCmd(), inv.statusCmd(), inv.rollbackCmd(),
-		inv.sslCmd(), inv.logsCmd(), inv.destroyCmd(), inv.cleanupCmd(),
+		inv.sslCmd(), inv.logsCmd(), inv.destroyCmd(), inv.cleanupCmd(), inv.ciCmd(),
 	} {
 		c.GroupID = "server"
 		root.AddCommand(c)

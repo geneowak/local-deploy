@@ -124,6 +124,9 @@ func TestSudoPassword_NeverInArgvOrOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertNoPassword(t, s, out)
+	if pw, err := c.SudoPassword(t.Context()); err != nil || pw != s.sudoPass {
+		t.Fatalf("SudoPassword = %q, %v", pw, err)
+	}
 
 	wrong := dial(t, s, remote.Options{SudoPassword: func() (string, error) { return "wrong-" + s.sudoPass, nil }})
 	if _, err := wrong.Privileged(t.Context(), helper.NginxRemove, applyArgs, nil); err == nil || strings.Contains(err.Error(), s.sudoPass) {

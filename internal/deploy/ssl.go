@@ -29,7 +29,7 @@ func SSL(ctx context.Context, d Deps, s Site, opts SSLOptions) error {
 		account = "account email " + cfg.SSLEmail
 	}
 	question := fmt.Sprintf("Request a Let's Encrypt certificate for %s (%s)?", strings.Join(cfg.AllDomains(), ", "), account)
-	if err := confirm(d, opts.Force, question); err != nil {
+	if err := Confirm(d, opts.Force, question); err != nil {
 		return err
 	}
 

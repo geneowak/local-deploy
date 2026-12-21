@@ -138,8 +138,9 @@ func lock(ctx context.Context, d Deps, s Site) (Lock, error) {
 	return d.Host.Lock(ctx, path.Join(s.dir(), ".deploy.lock"), d.LockTimeout)
 }
 
-// confirm asks question unless force is set.
-func confirm(d Deps, force bool, question string) error {
+// Confirm asks question unless force is set. Without a terminal it fails with a hint to
+// pass --force.
+func Confirm(d Deps, force bool, question string) error {
 	if force {
 		return nil
 	}

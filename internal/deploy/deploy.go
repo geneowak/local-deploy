@@ -73,7 +73,7 @@ func Deploy(ctx context.Context, d Deps, s Site, opts DeployOptions) (*State, er
 	if err != nil {
 		return nil, err
 	}
-	if err := confirm(d, opts.Force, fmt.Sprintf("Deploy %s to %s (%s)?", s.Driver.Name, cfg.Domain, cfg.Host)); err != nil {
+	if err := Confirm(d, opts.Force, fmt.Sprintf("Deploy %s to %s (%s)?", s.Driver.Name, cfg.Domain, cfg.Host)); err != nil {
 		return nil, err
 	}
 

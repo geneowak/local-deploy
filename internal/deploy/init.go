@@ -33,7 +33,7 @@ const portsLockWait = 30 * time.Second
 // is upgraded.
 func Init(ctx context.Context, d Deps, s Site, opts InitOptions) error {
 	con, cfg, h := d.Console, s.Config, d.Host
-	if err := confirm(d, opts.Force, fmt.Sprintf("Set up %s@%s for %s?", cfg.User, cfg.Host, cfg.Domain)); err != nil {
+	if err := Confirm(d, opts.Force, fmt.Sprintf("Set up %s@%s for %s?", cfg.User, cfg.Host, cfg.Domain)); err != nil {
 		return err
 	}
 
@@ -91,7 +91,7 @@ func Init(ctx context.Context, d Deps, s Site, opts InitOptions) error {
 		}
 		if existing.AppType != s.Driver.Name {
 			question := fmt.Sprintf("%s was set up as a %s app. Switch it to %s?", cfg.Domain, existing.AppType, s.Driver.Name)
-			if err := confirm(d, opts.Force, question); err != nil {
+			if err := Confirm(d, opts.Force, question); err != nil {
 				return err
 			}
 		}
@@ -168,6 +168,12 @@ func saveSiteState(ctx context.Context, d Deps, s Site, existing *State) (*State
 	}
 	if err := SaveState(ctx, h, s.dir(), st); err != nil {
 		return nil, err
+	}
+	if existing != nil && (blue != existing.BluePort || green != existing.GreenPort) {
+		if keys, _ := CIKeys(ctx, d, s); len(keys) > 0 {
+			d.Console.Warnf("The ports of %s changed, and its CI deploy keys can only open tunnels to the old ones: "+
+				"run `local-deploy ci rotate` before the next CI deploy.", cfg.Domain)
+		}
 	}
 	return st, nil
 }

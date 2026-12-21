@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 const (
@@ -74,6 +75,7 @@ type Client struct {
 	conn      *ssh.Client
 	jump      *ssh.Client // the bastion conn goes through, or nil
 	agentConn io.Closer
+	hostKey   string // the known_hosts line of the key the host presented
 }
 
 // Dial connects to the host described by opts.
@@ -119,12 +121,13 @@ func (c *Client) Reconnect(ctx context.Context) error {
 	var jump *ssh.Client
 	if j := c.opts.Jump; j != nil {
 		jumpAddr := net.JoinHostPort(j.Host, strconv.Itoa(cmp.Or(j.Port, defaultPort)))
-		if jump, err = c.connect(ctx, jumpAddr, cmp.Or(j.User, c.opts.User), methods, nil); err != nil {
+		if jump, err = c.connect(ctx, jumpAddr, cmp.Or(j.User, c.opts.User), methods, nil, new(ssh.PublicKey)); err != nil {
 			closeAgent()
 			return fmt.Errorf("jump host: %w", err)
 		}
 	}
-	conn, err := c.connect(ctx, addr, c.opts.User, methods, jump)
+	var hostKey ssh.PublicKey
+	conn, err := c.connect(ctx, addr, c.opts.User, methods, jump, &hostKey)
 	if err != nil {
 		if jump != nil {
 			_ = jump.Close()
@@ -136,6 +139,7 @@ func (c *Client) Reconnect(ctx context.Context) error {
 	c.mu.Lock()
 	oldConn, oldJump, oldAgent := c.conn, c.jump, c.agentConn
 	c.conn, c.jump, c.agentConn = conn, jump, agentConn
+	c.hostKey = knownhosts.Line([]string{knownhosts.Normalize(addr)}, hostKey)
 	c.mu.Unlock()
 	// `init` installs the helper and then reconnects: decide the mode again.
 	c.privMu.Lock()
@@ -154,8 +158,9 @@ func (c *Client) Reconnect(ctx context.Context) error {
 	return nil
 }
 
-// connect dials addr, directly or through the jump host, and logs in as user.
-func (c *Client) connect(ctx context.Context, addr, user string, methods []ssh.AuthMethod, through *ssh.Client) (*ssh.Client, error) {
+// connect dials addr, directly or through the jump host, and logs in as user. It stores
+// the host key it verified in hostKey.
+func (c *Client) connect(ctx context.Context, addr, user string, methods []ssh.AuthMethod, through *ssh.Client, hostKey *ssh.PublicKey) (*ssh.Client, error) {
 	var raw net.Conn
 	var err error
 	if through != nil {
@@ -167,10 +172,17 @@ func (c *Client) connect(ctx context.Context, addr, user string, methods []ssh.A
 	if err != nil {
 		return nil, fmt.Errorf("dial ssh %s: %w", addr, err)
 	}
+	verify := c.opts.HostKeys.callback()
 	cfg := &ssh.ClientConfig{
-		User:              user,
-		Auth:              methods,
-		HostKeyCallback:   c.opts.HostKeys.callback(),
+		User: user,
+		Auth: methods,
+		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+			if err := verify(hostname, remote, key); err != nil {
+				return err
+			}
+			*hostKey = key
+			return nil
+		},
 		HostKeyAlgorithms: c.opts.HostKeys.algorithms(addr, raw.RemoteAddr()),
 		Timeout:           c.opts.Timeout,
 	}
@@ -182,6 +194,21 @@ func (c *Client) connect(ctx context.Context, addr, user string, methods []ssh.A
 	conn := ssh.NewClient(sshConn, chans, reqs)
 	go keepAlive(conn, keepAliveInterval)
 	return conn, nil
+}
+
+// HostKeyLine returns the known_hosts line of the host key that the connection verified,
+// such as "[203.0.113.7]:2222 ssh-ed25519 AAAA…". It pins the host for CI: unlike a fresh
+// ssh-keyscan, it is the key this session already trusted.
+func (c *Client) HostKeyLine() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.hostKey
+}
+
+// SudoPassword returns the sudo password after checking it against the host, or "" when
+// sudo needs none. Like every sudo use, it asks Options.SudoPassword at most once.
+func (c *Client) SudoPassword(ctx context.Context) (string, error) {
+	return c.sudo.verifiedPassword(ctx)
 }
 
 // keepAlive sends a keepalive request every interval until the connection closes. If the

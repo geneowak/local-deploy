@@ -4,11 +4,13 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,6 +29,11 @@ import (
 // Conn is an open connection to the deployment host.
 type Conn interface {
 	deploy.Host
+	// HostKeyLine is the known_hosts line of the host key the connection verified.
+	HostKeyLine() string
+	// SudoPassword returns the sudo password, checked against the host, or "" when sudo
+	// needs none.
+	SudoPassword(ctx context.Context) (string, error)
 	Close() error
 }
 
@@ -50,6 +57,9 @@ type App struct {
 	Docker  deploy.Docker
 	Proxy   func(host deploy.Host) proxy.Proxy
 	Now     func() time.Time
+	// Exec runs a local program, gh or glab, with stdin and returns its output (stdout,
+	// and stderr too when it fails).
+	Exec func(ctx context.Context, name string, args []string, stdin []byte) ([]byte, error)
 }
 
 // New returns an App using the process's streams, SSH, the local docker CLI and nginx.
@@ -69,7 +79,19 @@ func New() *App {
 		Docker:        docker.CLI{},
 		Proxy:         func(h deploy.Host) proxy.Proxy { return proxy.NewNginx(h) },
 		Now:           time.Now,
+		Exec:          execProgram,
 	}
+}
+
+func execProgram(ctx context.Context, name string, args []string, stdin []byte) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin = bytes.NewReader(stdin)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return append(stdout.Bytes(), stderr.Bytes()...), err
+	}
+	return stdout.Bytes(), nil
 }
 
 // Run executes the command line args (without the program name). Unlike Main, it does
@@ -96,6 +118,7 @@ func (a *App) execute(ctx context.Context, args []string) (*invocation, error) {
 type invocation struct {
 	*App
 	env, configFile string
+	envFile         string // the env file that site loaded
 	verbose, noTTY  bool
 	lockTimeout     time.Duration
 	output          string // --output: text or json
@@ -103,10 +126,11 @@ type invocation struct {
 	started         bool   // the command line was valid and the command started
 
 	// What the command reports when it ends (see result).
-	command string               // such as "deploy"
-	domain  string               // the site's, once its env file is loaded
-	live    *deploy.State        // the state a deploy or rollback left
-	status  *deploy.StatusReport // the report of status
+	command  string               // such as "deploy"
+	domain   string               // the site's, once its env file is loaded
+	live     *deploy.State        // the state a deploy or rollback left
+	status   *deploy.StatusReport // the report of status
+	ciReport *ciReport            // the outcome of a ci command
 
 	con    *ui.Console
 	prompt *ui.Prompter // the only reader of In, so piped answers are never lost (M-11)
@@ -161,7 +185,7 @@ func (inv *invocation) site(ctx context.Context, overrides map[string]string) (d
 	case err != nil:
 		return deploy.Site{}, usageError{err}
 	}
-	inv.domain = f.Config.Domain
+	inv.domain, inv.envFile = f.Config.Domain, file
 	for _, w := range f.Warnings {
 		inv.con.Warnf("%s", w)
 	}
@@ -179,6 +203,11 @@ func driverDefaults(app string) (config.Defaults, error) {
 
 // remote connects to the site's host and runs fn with the resulting Deps.
 func (inv *invocation) remote(ctx context.Context, s deploy.Site, fn func(deploy.Deps) error) error {
+	return inv.connected(ctx, s, func(_ Conn, d deploy.Deps) error { return fn(d) })
+}
+
+// connected is remote for commands that also need the connection itself.
+func (inv *invocation) connected(ctx context.Context, s deploy.Site, fn func(Conn, deploy.Deps) error) error {
 	if err := inv.requireHostPin(s); err != nil {
 		return err
 	}
@@ -187,7 +216,7 @@ func (inv *invocation) remote(ctx context.Context, s deploy.Site, fn func(deploy
 		return err
 	}
 	defer conn.Close()
-	return fn(deploy.Deps{
+	return fn(conn, deploy.Deps{
 		Host:    conn,
 		Proxy:   inv.Proxy(conn),
 		Docker:  inv.Docker,

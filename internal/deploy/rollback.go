@@ -76,7 +76,7 @@ func Rollback(ctx context.Context, d Deps, s Site, decision RollbackDecision) (*
 			return nil, err
 		}
 	case decision.ConfirmStandard:
-		if err := confirm(d, false, fmt.Sprintf("Roll %s on %s back to the previous release?", cfg.Domain, cfg.Host)); err != nil {
+		if err := Confirm(d, false, fmt.Sprintf("Roll %s on %s back to the previous release?", cfg.Domain, cfg.Host)); err != nil {
 			return nil, err
 		}
 	}

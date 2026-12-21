@@ -23,28 +23,46 @@ import (
 	"github.com/geneowak/local-deploy/internal/ui"
 )
 
-// fakeConn is a host with nothing deployed on it.
+// fakeConn is a host with nothing deployed on it, unless files holds a site.
 type fakeConn struct {
 	closed  bool
-	lockErr error // returned by Lock
+	lockErr error             // returned by Lock
+	files   map[string]string // what ReadFile and WriteFile see; nil: no files
+	sudoPW  string            // the sudo password; "" means passwordless sudo
 }
+
+func (*fakeConn) HostKeyLine() string                            { return pinnedHost }
+func (c *fakeConn) SudoPassword(context.Context) (string, error) { return c.sudoPW, nil }
 
 func (*fakeConn) Run(context.Context, string) (string, error)     { return "", nil }
 func (*fakeConn) RunSudo(context.Context, string) (string, error) { return "", nil }
 func (*fakeConn) Privileged(context.Context, string, []string, []byte) (string, error) {
 	return "", nil
 }
-func (*fakeConn) PrivilegeMode(context.Context) (string, error) { return "sudo-nopasswd", nil }
+func (c *fakeConn) PrivilegeMode(context.Context) (string, error) {
+	if c.sudoPW != "" {
+		return "sudo", nil
+	}
+	return "sudo-nopasswd", nil
+}
 func (*fakeConn) RunStreaming(_ context.Context, _ string, stdin io.Reader, _, _ io.Writer) error {
 	if stdin != nil {
 		_, _ = io.Copy(io.Discard, stdin)
 	}
 	return nil
 }
-func (*fakeConn) ReadFile(_ context.Context, name string) ([]byte, error) {
+func (c *fakeConn) ReadFile(_ context.Context, name string) ([]byte, error) {
+	if data, ok := c.files[name]; ok {
+		return []byte(data), nil
+	}
 	return nil, &fs.PathError{Op: "read", Path: name, Err: fs.ErrNotExist}
 }
-func (*fakeConn) WriteFile(context.Context, string, []byte, fs.FileMode) error { return nil }
+func (c *fakeConn) WriteFile(_ context.Context, name string, data []byte, _ fs.FileMode) error {
+	if c.files != nil {
+		c.files[name] = string(data)
+	}
+	return nil
+}
 func (*fakeConn) DialTCP(context.Context, string) (net.Conn, error) {
 	return nil, errors.New("no network")
 }

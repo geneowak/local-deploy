@@ -109,7 +109,11 @@ func TestPinnedHostKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Key content (as from DEPLOY_SSH_KEY) instead of a file.
-	dial(t, s, remote.Options{HostKeys: cb, Auth: remote.KeyAuth{Key: s.clientPEM}})
+	c := dial(t, s, remote.Options{HostKeys: cb, Auth: remote.KeyAuth{Key: s.clientPEM}})
+	// The verified key, as a line that pins it again (ci setup exports it).
+	if got := c.HostKeyLine() + "\n"; got != pin {
+		t.Fatalf("HostKeyLine = %q, want %q", got, pin)
+	}
 
 	unrelated, err := remote.PinnedHostKeys([]byte("other.example.com " + string(ssh.MarshalAuthorizedKey(s.hostSigner.PublicKey()))))
 	if err != nil {

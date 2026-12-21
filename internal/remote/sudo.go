@@ -99,6 +99,15 @@ func (s *sudoManager) ensureReady(ctx context.Context) error {
 	return nil
 }
 
+func (s *sudoManager) verifiedPassword(ctx context.Context) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ensureReady(ctx); err != nil {
+		return "", err
+	}
+	return string(s.secret), nil
+}
+
 func (s *sudoManager) clear() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

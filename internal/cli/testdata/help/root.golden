@@ -14,6 +14,7 @@ Project:
 
 Server:
   check       Validate the project and check the server, changing nothing
+  ci          Set up deploys from GitHub Actions or GitLab CI (optional)
   cleanup     After destroy, permanently delete the site's volumes, data and certificates
   deploy      Build, ship and switch traffic to a new release
   destroy     Take the site offline, keeping its data, so that deploy can restore it
