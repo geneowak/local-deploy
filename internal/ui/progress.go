@@ -4,72 +4,9 @@ import (
 	"fmt"
 	"io"
 	"sync"
-	"sync/atomic"
-	"time"
 
 	"github.com/charmbracelet/bubbles/progress"
 )
-
-// ProgressCallback receives cumulative transferred bytes and known total bytes (0 if unknown).
-type ProgressCallback func(transferred, total int64)
-
-// ProgressReader wraps an io.Reader, counting bytes read and invoking onProgress at a bounded rate.
-type ProgressReader struct {
-	r           io.Reader
-	total       int64
-	transferred atomic.Int64
-	offset      int64
-	onProgress  ProgressCallback
-
-	mu       sync.Mutex
-	lastEmit time.Time
-	minDelta time.Duration
-}
-
-// NewProgressReader creates a ProgressReader starting at initialOffset out of total bytes.
-func NewProgressReader(r io.Reader, initialOffset, total int64, onProgress ProgressCallback) *ProgressReader {
-	pr := &ProgressReader{
-		r:          r,
-		total:      total,
-		offset:     initialOffset,
-		onProgress: onProgress,
-		minDelta:   75 * time.Millisecond,
-	}
-	pr.transferred.Store(initialOffset)
-	return pr
-}
-
-func (p *ProgressReader) Read(buf []byte) (int, error) {
-	n, err := p.r.Read(buf)
-	if n > 0 {
-		cur := p.transferred.Add(int64(n))
-		p.emit(cur, err == io.EOF)
-	} else if err == io.EOF {
-		p.emit(p.transferred.Load(), true)
-	}
-	return n, err
-}
-
-// Transferred returns total bytes read so far (including any initial resume offset).
-func (p *ProgressReader) Transferred() int64 {
-	return p.transferred.Load()
-}
-
-func (p *ProgressReader) emit(cur int64, force bool) {
-	if p.onProgress == nil {
-		return
-	}
-	p.mu.Lock()
-	now := time.Now()
-	if !force && cur != p.total && !p.lastEmit.IsZero() && now.Sub(p.lastEmit) < p.minDelta {
-		p.mu.Unlock()
-		return
-	}
-	p.lastEmit = now
-	p.mu.Unlock()
-
-	p.onProgress(cur, p.total)
-}
 
 // TransferReporter renders transfer progress using a Charm Bubbles gradient bar in TTY mode
 // or clean 25% milestone lines in non-TTY / CI mode.

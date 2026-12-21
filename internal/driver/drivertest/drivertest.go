@@ -175,7 +175,9 @@ func checkScaffold(t testing.TB, d *driver.Driver) {
 		t.Errorf(".env.deploy.example sets DEPLOY_APP=%q, want %q", values["DEPLOY_APP"], d.Name)
 	}
 	cfg, appEnv, err := config.Parse(values, config.Options{
-		Defaults:  config.Defaults{ContainerPort: d.Defaults.ContainerPort},
+		Defaults: func(string) (config.Defaults, error) {
+			return config.Defaults{ContainerPort: d.Defaults.ContainerPort}, nil
+		},
 		LookupEnv: func(string) (string, bool) { return "", false },
 	})
 	if err != nil {

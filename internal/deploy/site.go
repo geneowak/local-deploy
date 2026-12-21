@@ -1,0 +1,212 @@
+// Package deploy runs zero-downtime releases of one site on one host.
+//
+// Each command (Init, Check, Deploy, Rollback, SSL, Status, Logs, Destroy, Cleanup) is a
+// function taking the external systems it talks to (Deps) and the site it operates on
+// (Site). The cli package builds both; tests pass fakes. The package never reads flags,
+// env files or the terminal directly.
+package deploy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/geneowak/local-deploy/internal/config"
+	"github.com/geneowak/local-deploy/internal/docker"
+	"github.com/geneowak/local-deploy/internal/driver"
+	"github.com/geneowak/local-deploy/internal/proxy"
+	"github.com/geneowak/local-deploy/internal/ui"
+)
+
+// Host runs commands on the deployment host. The cli package adapts *remote.Client to it.
+type Host interface {
+	Run(ctx context.Context, command string) (string, error)
+	RunSudo(ctx context.Context, command string) (string, error)
+	RunStreaming(ctx context.Context, command string, stdin io.Reader, stdout, stderr io.Writer) error
+	// ReadFile fails with an error matching fs.ErrNotExist when the file does not exist.
+	ReadFile(ctx context.Context, name string) ([]byte, error)
+	WriteFile(ctx context.Context, name string, data []byte, perm fs.FileMode) error
+	DialTCP(ctx context.Context, addr string) (net.Conn, error)
+	// Platform returns the host's Docker platform, such as "linux/amd64".
+	Platform(ctx context.Context) (string, error)
+	// Lock takes the site's exclusive operation lock; unlock releases it.
+	Lock(ctx context.Context, name string) (unlock func() error, err error)
+	// Reconnect replaces the connection, for example to pick up new group membership.
+	Reconnect(ctx context.Context) error
+}
+
+// Docker is the local Docker daemon. docker.CLI satisfies it.
+type Docker interface {
+	CheckDaemon(ctx context.Context) error
+	Build(ctx context.Context, spec docker.BuildSpec, out io.Writer) error
+	docker.Exporter
+}
+
+// Deps are the external systems a command talks to. Every field is required.
+type Deps struct {
+	Host    Host
+	Proxy   proxy.Proxy
+	Docker  Docker
+	Console *ui.Console // progress output (stderr)
+	Prompt  *ui.Prompter
+	Now     func() time.Time
+}
+
+// Site is everything known about the deployment being operated on, resolved once per
+// command from the env file and the project directory.
+type Site struct {
+	Driver    *driver.Driver
+	Config    *config.Config
+	AppEnv    map[string]string // non-DEPLOY_* keys from the env file
+	Project   string            // local project directory
+	Templates fs.FS             // driver nginx templates with the project's overrides applied
+}
+
+// NewSite returns the Site for a loaded env file. The driver's nginx templates are overlaid
+// with the files in the project's DEPLOY_NGINX_TEMPLATE_DIR, if it exists, so every command
+// renders the same configuration (M-03).
+func NewSite(d *driver.Driver, cfg *config.Config, appEnv map[string]string, project string) Site {
+	s := Site{Driver: d, Config: cfg, AppEnv: appEnv, Project: project, Templates: d.Templates}
+	if project != "" {
+		dir := filepath.Join(project, filepath.FromSlash(cfg.NginxTemplateDir))
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			s.Templates = proxy.WithOverrides(d.Templates, os.DirFS(dir))
+		}
+	}
+	return s
+}
+
+// dir is the site directory on the host.
+func (s Site) dir() string { return s.Config.AppDeployDir() }
+
+func (s Site) proxySite(port int, tls bool) proxy.Site {
+	cfg := s.Config
+	return proxy.Site{
+		Domain:            cfg.Domain,
+		Name:              cfg.SanitizedDomain,
+		Aliases:           cfg.DomainAliases,
+		RedirectAliases:   cfg.RedirectAliases,
+		Port:              port,
+		ClientMaxBodySize: cfg.ClientMaxBodySize,
+		TLS:               tls,
+		Templates:         s.Templates,
+		StagingDir:        path.Join(s.dir(), ".nginx-staging"),
+	}
+}
+
+// lock takes the site lock. The returned function releases it and is meant for defer.
+func lock(ctx context.Context, d Deps, s Site) (func(), error) {
+	unlock, err := d.Host.Lock(ctx, path.Join(s.dir(), ".deploy.lock"))
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = unlock() }, nil
+}
+
+// confirm asks question unless force is set.
+func confirm(d Deps, force bool, question string) error {
+	if force {
+		return nil
+	}
+	ok, err := d.Prompt.Confirm(question)
+	return answered(ok, err)
+}
+
+// confirmTyped asks the user to type the site's domain unless force is set.
+func confirmTyped(d Deps, s Site, force bool, warning string) error {
+	if force {
+		return nil
+	}
+	ok, err := d.Prompt.ConfirmTyped(warning, s.Config.Domain)
+	if err == nil && !ok {
+		return fmt.Errorf("%w: the domain did not match %q", ui.ErrAborted, s.Config.Domain)
+	}
+	return answered(ok, err)
+}
+
+func answered(ok bool, err error) error {
+	switch {
+	case errors.Is(err, ui.ErrNotInteractive):
+		return ui.WithHint(err, "pass --force to proceed without a prompt")
+	case err != nil:
+		return err
+	case !ok:
+		return ui.ErrAborted
+	}
+	return nil
+}
+
+// sqliteSuffixes mark bind-mounted files that must exist before `docker compose up`;
+// otherwise Docker creates a root-owned directory in their place.
+var sqliteSuffixes = []string{".sqlite", ".sqlite3", ".db"}
+
+// hostPaths returns the driver's Paths plus a File path for every SQLite-like bind mount
+// under ./data in the compose file.
+func hostPaths(d *driver.Driver, bindSources []string) []driver.Path {
+	paths := append([]driver.Path(nil), d.Paths...)
+	for _, src := range bindSources {
+		rel := path.Clean(src)
+		if !strings.HasPrefix(rel, "data/") {
+			continue
+		}
+		for _, suffix := range sqliteSuffixes {
+			if strings.HasSuffix(strings.ToLower(rel), suffix) {
+				paths = append(paths, driver.Path{Rel: rel, Kind: driver.File, Mode: 0o664})
+				break
+			}
+		}
+	}
+	return paths
+}
+
+// preparePaths creates paths under the site directory and gives each one, not its
+// contents, to the container user (H-04). Parent directories that do not exist yet are
+// created owned by root; drivers list the directories the container writes into.
+func preparePaths(ctx context.Context, h Host, cfg *config.Config, paths []driver.Path) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	siteDir := cfg.AppDeployDir()
+	var steps []string
+	for _, p := range paths {
+		if err := p.Validate(); err != nil {
+			return err
+		}
+		target := quote(path.Join(siteDir, p.Rel))
+		if p.Kind == driver.File {
+			steps = append(steps, fmt.Sprintf("mkdir -p %s && touch %s", quote(path.Join(siteDir, path.Dir(p.Rel))), target))
+		} else {
+			steps = append(steps, "mkdir -p "+target)
+		}
+		// -h: never follow a symlink planted in data/ to chown something else.
+		steps = append(steps, fmt.Sprintf("chown -h %d:%d %s && chmod %04o %s", cfg.ContainerUID, cfg.ContainerGID, target, p.Mode, target))
+	}
+	if _, err := h.RunSudo(ctx, "set -e; "+strings.Join(steps, "; ")); err != nil {
+		return fmt.Errorf("prepare data paths: %w", err)
+	}
+	return nil
+}
+
+// ConfigDefaults maps a driver's defaults onto the config package's fallbacks.
+func ConfigDefaults(d *driver.Driver) config.Defaults {
+	return config.Defaults{
+		ContainerPort:     d.Defaults.ContainerPort,
+		ContainerUID:      d.Defaults.ContainerUID,
+		ContainerGID:      d.Defaults.ContainerGID,
+		HealthPath:        d.Defaults.HealthPath,
+		ClientMaxBodySize: d.Defaults.ClientMaxBodySize,
+		StopGracePeriod:   d.Defaults.StopGracePeriod,
+		DisableRollback:   d.Rollback.Mode != driver.RollbackAllowed,
+	}
+}
+
+// quote returns s as a single POSIX shell word.
+func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

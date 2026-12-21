@@ -1,0 +1,356 @@
+package deploy_test
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/geneowak/local-deploy/internal/config"
+	"github.com/geneowak/local-deploy/internal/deploy"
+	"github.com/geneowak/local-deploy/internal/docker"
+	"github.com/geneowak/local-deploy/internal/drivers"
+	"github.com/geneowak/local-deploy/internal/proxy"
+	"github.com/geneowak/local-deploy/internal/setup"
+	"github.com/geneowak/local-deploy/internal/ui"
+)
+
+// fakeHost is an in-memory deployment host. It keeps files in a map and answers the
+// handful of commands whose output the engine parses.
+type fakeHost struct {
+	mu          sync.Mutex
+	platform    string
+	files       map[string]string
+	cmds        []string
+	sudoCmds    []string
+	ssOutput    string // `ss -tlnH` listeners
+	psOutput    string // `docker compose ps --format json`
+	imagesOut   string // `docker image ls`
+	logsOutput  string // streamed by RunStreaming
+	loaded      int    // images received by `docker load`
+	dialTarget  string // where DialTCP really connects
+	failOn      string // Run fails for commands containing this
+	reconnected int
+	locks       int // currently held
+}
+
+var _ deploy.Host = (*fakeHost)(nil)
+
+func newFakeHost() *fakeHost {
+	return &fakeHost{platform: "linux/arm64", files: map[string]string{}}
+}
+
+func (f *fakeHost) Run(_ context.Context, cmd string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cmds = append(f.cmds, cmd)
+	switch {
+	case f.failOn != "" && strings.Contains(cmd, f.failOn):
+		return "", fmt.Errorf("simulated failure of %q", f.failOn)
+	case strings.Contains(cmd, "/*/state.json"):
+		var out strings.Builder
+		for name, data := range f.files {
+			if strings.HasSuffix(name, "/state.json") {
+				out.WriteString(data + "\n---local-deploy-state---\n")
+			}
+		}
+		return out.String(), nil
+	case strings.HasPrefix(cmd, "stat -c %s "):
+		return fmt.Sprint(len(f.files[firstQuoted(cmd)])), nil
+	case strings.HasPrefix(cmd, "docker load -i "):
+		f.loaded++
+	case strings.Contains(cmd, "ss -tlnH"):
+		return f.ssOutput, nil
+	case strings.Contains(cmd, "docker compose version"):
+		return "Docker Compose version v2.29.7\n", nil
+	case strings.Contains(cmd, "ps -a --format json"):
+		return f.psOutput, nil
+	case strings.Contains(cmd, "docker image ls"):
+		return f.imagesOut, nil
+	case strings.Contains(cmd, "logs --tail 100"):
+		return "FATAL: simulated boot failure\n", nil
+	}
+	return "", nil
+}
+
+// firstQuoted returns the first single-quoted word of cmd.
+func firstQuoted(cmd string) string {
+	_, rest, _ := strings.Cut(cmd, "'")
+	word, _, _ := strings.Cut(rest, "'")
+	return word
+}
+
+func (f *fakeHost) RunSudo(_ context.Context, cmd string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sudoCmds = append(f.sudoCmds, cmd)
+	return "", nil
+}
+
+func (f *fakeHost) RunStreaming(_ context.Context, cmd string, stdin io.Reader, stdout, _ io.Writer) error {
+	var data []byte
+	if stdin != nil {
+		var err error
+		if data, err = io.ReadAll(stdin); err != nil {
+			return err
+		}
+	}
+	f.mu.Lock()
+	f.cmds = append(f.cmds, cmd)
+	switch {
+	case cmd == "docker load":
+		f.loaded++
+	case strings.HasPrefix(cmd, "cat > "): // an image file upload
+		f.files[firstQuoted(cmd)] = string(data)
+	}
+	out := f.logsOutput
+	f.mu.Unlock()
+	if stdout != nil && strings.Contains(cmd, " logs ") {
+		_, _ = io.WriteString(stdout, out)
+	}
+	return nil
+}
+
+func (f *fakeHost) ReadFile(_ context.Context, name string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	data, ok := f.files[name]
+	if !ok {
+		return nil, &fs.PathError{Op: "read", Path: name, Err: fs.ErrNotExist}
+	}
+	return []byte(data), nil
+}
+
+func (f *fakeHost) WriteFile(_ context.Context, name string, data []byte, _ fs.FileMode) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.files[name] = string(data)
+	return nil
+}
+
+func (f *fakeHost) file(name string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.files[name]
+}
+
+func (f *fakeHost) DialTCP(ctx context.Context, addr string) (net.Conn, error) {
+	f.mu.Lock()
+	if f.dialTarget != "" {
+		addr = f.dialTarget
+	}
+	f.mu.Unlock()
+	var d net.Dialer
+	return d.DialContext(ctx, "tcp", addr)
+}
+
+func (f *fakeHost) Platform(context.Context) (string, error) { return f.platform, nil }
+
+func (f *fakeHost) Lock(context.Context, string) (func() error, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.locks > 0 {
+		return nil, fmt.Errorf("lock already held")
+	}
+	f.locks++
+	return func() error {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.locks--
+		return nil
+	}, nil
+}
+
+func (f *fakeHost) Reconnect(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reconnected++
+	return nil
+}
+
+func (f *fakeHost) allCmds() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.cmds, "\n")
+}
+
+// serveHealth makes the host's slots answer with status.
+func (f *fakeHost) serveHealth(t *testing.T, status int) {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+	t.Cleanup(ts.Close)
+	f.mu.Lock()
+	f.dialTarget = ts.Listener.Addr().String()
+	f.mu.Unlock()
+}
+
+type fakeDocker struct {
+	builds []docker.BuildSpec
+}
+
+func (d *fakeDocker) CheckDaemon(context.Context) error { return nil }
+func (d *fakeDocker) Build(_ context.Context, spec docker.BuildSpec, _ io.Writer) error {
+	d.builds = append(d.builds, spec)
+	return nil
+}
+func (d *fakeDocker) InspectSize(context.Context, string) (int64, error) { return 5, nil }
+func (d *fakeDocker) Save(context.Context, string) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader("image")), nil
+}
+
+type fakeProxy struct {
+	siteExists   bool
+	certExists   bool
+	active       bool
+	applied      []proxy.Site
+	switched     []proxy.Site
+	tls          []proxy.Site
+	removedSites []string
+	deletedCerts []string
+}
+
+var _ proxy.Proxy = (*fakeProxy)(nil)
+
+func (p *fakeProxy) Install(context.Context) error {
+	p.active = true
+	return nil
+}
+
+func (p *fakeProxy) ApplySite(_ context.Context, site proxy.Site) error {
+	if _, err := proxy.Render(site); err != nil {
+		return err
+	}
+	p.siteExists = true
+	p.applied = append(p.applied, site)
+	return nil
+}
+
+func (p *fakeProxy) SwitchUpstream(_ context.Context, site proxy.Site) error {
+	p.switched = append(p.switched, site)
+	return nil
+}
+
+func (p *fakeProxy) EnableTLS(_ context.Context, site proxy.Site, _ string) error {
+	p.certExists, p.siteExists = true, true
+	p.tls = append(p.tls, site)
+	return nil
+}
+
+func (p *fakeProxy) RemoveSite(_ context.Context, name string) error {
+	p.siteExists = false
+	p.removedSites = append(p.removedSites, name)
+	return nil
+}
+
+func (p *fakeProxy) DeleteCertificate(_ context.Context, domain string) error {
+	p.certExists = false
+	p.deletedCerts = append(p.deletedCerts, domain)
+	return nil
+}
+
+func (p *fakeProxy) Status(context.Context, string, string) (proxy.Status, error) {
+	var expires time.Time
+	if p.certExists {
+		expires = time.Date(2027, 2, 11, 0, 0, 0, 0, time.UTC)
+	}
+	return proxy.Status{ServiceActive: p.active, SiteConfigured: p.siteExists, CertExists: p.certExists, CertExpiresAt: expires}, nil
+}
+
+// env is a test environment: fakes plus the console output and the user's typed answers.
+type env struct {
+	host   *fakeHost
+	proxy  *fakeProxy
+	docker *fakeDocker
+	out    *bytes.Buffer
+	clock  time.Time
+}
+
+func newEnv() *env {
+	return &env{
+		host:   newFakeHost(),
+		proxy:  &fakeProxy{},
+		docker: &fakeDocker{},
+		out:    &bytes.Buffer{},
+		clock:  time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC),
+	}
+}
+
+// deps returns Deps whose prompts read answers; an empty answers means no terminal.
+func (e *env) deps(answers string) deploy.Deps {
+	return deploy.Deps{
+		Host:    e.host,
+		Proxy:   e.proxy,
+		Docker:  e.docker,
+		Console: ui.NewConsole(e.out, true),
+		Prompt:  ui.NewPrompter(strings.NewReader(answers), e.out, answers != ""),
+		Now:     func() time.Time { return e.clock },
+	}
+}
+
+// scaffoldSite returns a site for a freshly scaffolded project of the named driver, with
+// health checks tuned for tests.
+func scaffoldSite(t *testing.T, app string) deploy.Site {
+	t.Helper()
+	drv, ok := drivers.Lookup(app)
+	if !ok {
+		t.Fatalf("no driver %q", app)
+	}
+	dir := t.TempDir()
+	if _, err := setup.Run(setup.Options{Driver: drv, ProjectDir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	values, err := config.ParseEnvFile(filepath.Join(dir, ".env.deploy.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	noEnv := func(string) (string, bool) { return "", false }
+	cfg, appEnv, err := config.Parse(values, config.Options{Defaults: func(string) (config.Defaults, error) { return deploy.ConfigDefaults(drv), nil }, LookupEnv: noEnv})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.HealthInitialDelay = 0
+	cfg.HealthInterval = 10 * time.Millisecond
+	cfg.HealthTimeout = 500 * time.Millisecond
+	return deploy.NewSite(drv, cfg, appEnv, dir)
+}
+
+// activeState is a site state with blue (v1) live and nothing before it.
+func activeState(s deploy.Site) *deploy.State {
+	return &deploy.State{
+		AppType:         s.Driver.Name,
+		WebServer:       "nginx",
+		Status:          deploy.StatusActive,
+		Domain:          s.Config.Domain,
+		SanitizedDomain: s.Config.SanitizedDomain,
+		BluePort:        8080,
+		GreenPort:       8081,
+		ContainerPort:   s.Config.ContainerPort,
+		ActiveSlot:      deploy.Blue,
+		ActiveImage:     s.Config.SanitizedDomain + "-app:v1",
+	}
+}
+
+func mustSaveState(t *testing.T, h deploy.Host, s deploy.Site, st *deploy.State) {
+	t.Helper()
+	if err := deploy.SaveState(t.Context(), h, s.Config.AppDeployDir(), st); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustLoadState(t *testing.T, h deploy.Host, s deploy.Site) *deploy.State {
+	t.Helper()
+	st, err := deploy.LoadState(t.Context(), h, s.Config.AppDeployDir())
+	if err != nil || st == nil {
+		t.Fatalf("LoadState = %+v, %v", st, err)
+	}
+	return st
+}

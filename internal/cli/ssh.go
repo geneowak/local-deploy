@@ -1,0 +1,82 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/geneowak/local-deploy/internal/config"
+	"github.com/geneowak/local-deploy/internal/remote"
+	"github.com/geneowak/local-deploy/internal/ui"
+)
+
+// sshConn adapts *remote.Client to deploy.Host.
+type sshConn struct{ *remote.Client }
+
+func (c sshConn) Lock(ctx context.Context, name string) (func() error, error) {
+	l, err := c.AcquireLock(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return l.Release, nil
+}
+
+// dialSSH connects with the credentials in cfg (key content, key file, ssh-agent or the
+// default key files, in that order) and asks p for anything missing.
+func dialSSH(ctx context.Context, cfg *config.Config, p *ui.Prompter) (Conn, error) {
+	hostKeys, err := hostKeyCallback(cfg, p)
+	if err != nil {
+		return nil, err
+	}
+	c, err := remote.Dial(ctx, remote.Options{
+		Host: cfg.Host,
+		Port: cfg.Port,
+		User: cfg.User,
+		Auth: remote.KeyAuth{
+			Key:        []byte(cfg.SSHKey),
+			KeyFile:    cfg.SSHKeyFile,
+			Passphrase: []byte(cfg.SSHKeyPassphrase),
+			PassphrasePrompt: func(name string) ([]byte, error) {
+				s, err := p.Secret(fmt.Sprintf("Passphrase for %s: ", name))
+				return []byte(s), err
+			},
+		},
+		HostKeyCallback: hostKeys,
+		SudoPassword:    sudoPassword(cfg, p),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return sshConn{c}, nil
+}
+
+// hostKeyCallback trusts only DEPLOY_SSH_KNOWN_HOSTS when it is set. Otherwise it uses
+// ~/.ssh/known_hosts and asks before trusting a host seen for the first time.
+func hostKeyCallback(cfg *config.Config, p *ui.Prompter) (ssh.HostKeyCallback, error) {
+	if cfg.KnownHosts != nil {
+		return remote.PinnedHostKeys(cfg.KnownHosts)
+	}
+	return remote.KnownHosts("", func(host, keyType, fingerprint string) (bool, error) {
+		ok, err := p.Confirm(fmt.Sprintf("%s is not in ~/.ssh/known_hosts. Its %s key fingerprint is %s.\nTrust it and remember it?",
+			host, keyType, fingerprint))
+		if err != nil {
+			return false, ui.WithHint(err, "pin the host key with DEPLOY_SSH_KNOWN_HOSTS, or connect once with ssh")
+		}
+		return ok, nil
+	})
+}
+
+// sudoPassword returns DEPLOY_SUDO_PASSWORD, a prompt for it, or nil when neither is
+// available (passwordless sudo).
+func sudoPassword(cfg *config.Config, p *ui.Prompter) func() (string, error) {
+	if cfg.SudoPassword != "" {
+		return func() (string, error) { return string(cfg.SudoPassword), nil }
+	}
+	if !p.Interactive() {
+		return nil
+	}
+	return func() (string, error) {
+		return p.Secret(fmt.Sprintf("[sudo] password for %s@%s: ", cfg.User, cfg.Host))
+	}
+}

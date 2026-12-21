@@ -1,0 +1,142 @@
+// Package cli maps the local-deploy command line onto the deploy package. It parses flags,
+// loads the env file, connects to the host and builds deploy.Deps; the deployment logic
+// itself lives in deploy.
+package cli
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/geneowak/local-deploy/internal/config"
+	"github.com/geneowak/local-deploy/internal/deploy"
+	"github.com/geneowak/local-deploy/internal/docker"
+	"github.com/geneowak/local-deploy/internal/drivers"
+	"github.com/geneowak/local-deploy/internal/proxy"
+	"github.com/geneowak/local-deploy/internal/ui"
+)
+
+// Conn is an open connection to the deployment host.
+type Conn interface {
+	deploy.Host
+	Close() error
+}
+
+// App is the program's environment: its streams and the external systems it uses. New
+// returns the real ones; tests replace fields with fakes.
+type App struct {
+	In        io.Reader
+	Out       io.Writer // command output: status, logs, lists
+	Err       io.Writer // progress, prompts and warnings
+	Dir       string    // project directory; empty means the working directory
+	LookupEnv func(key string) (string, bool)
+
+	// Connect opens the connection to the host in cfg, asking p for secrets it needs.
+	Connect func(ctx context.Context, cfg *config.Config, p *ui.Prompter) (Conn, error)
+	Docker  deploy.Docker
+	Proxy   func(host deploy.Host) proxy.Proxy
+	Now     func() time.Time
+}
+
+// New returns an App using the process's streams, SSH, the local docker CLI and nginx.
+func New() *App {
+	return &App{
+		In:        os.Stdin,
+		Out:       os.Stdout,
+		Err:       os.Stderr,
+		LookupEnv: os.LookupEnv,
+		Connect:   dialSSH,
+		Docker:    docker.CLI{},
+		Proxy:     func(h deploy.Host) proxy.Proxy { return proxy.NewNginx(h) },
+		Now:       time.Now,
+	}
+}
+
+// Run executes the command line args (without the program name).
+func (a *App) Run(ctx context.Context, args []string) error {
+	root := a.newRoot()
+	root.SetArgs(args)
+	return root.ExecuteContext(ctx)
+}
+
+// invocation is one run of the program: the App plus what the global flags decided.
+type invocation struct {
+	*App
+	env, configFile string
+	verbose, noTTY  bool
+
+	con    *ui.Console
+	prompt *ui.Prompter // the only reader of In, so piped answers are never lost (M-11)
+}
+
+// start applies the global flags; it runs before every command.
+func (inv *invocation) start() {
+	inv.con = ui.NewConsole(inv.Err, inv.noTTY)
+	inv.prompt = ui.NewPrompter(inv.In, inv.Err, !inv.noTTY)
+}
+
+// site loads the env file and resolves the site it describes. overrides are DEPLOY_*
+// values from command-line flags.
+func (inv *invocation) site(ctx context.Context, overrides map[string]string) (deploy.Site, error) {
+	dir := inv.Dir
+	if dir == "" {
+		var err error
+		if dir, err = os.Getwd(); err != nil {
+			return deploy.Site{}, err
+		}
+	}
+	file, err := config.ResolvePath(dir, inv.env, inv.configFile)
+	if err != nil {
+		return deploy.Site{}, err
+	}
+	f, err := config.Load(ctx, file, config.Options{Defaults: driverDefaults, Overrides: overrides, LookupEnv: inv.LookupEnv})
+	if err != nil {
+		return deploy.Site{}, err
+	}
+	for _, w := range f.Warnings {
+		inv.con.Warnf("%s", w)
+	}
+	d, _ := drivers.Lookup(f.Config.App) // driverDefaults has checked it exists
+	return deploy.NewSite(d, f.Config, f.AppEnv, dir), nil
+}
+
+func driverDefaults(app string) (config.Defaults, error) {
+	d, ok := drivers.Lookup(app)
+	if !ok {
+		return config.Defaults{}, ui.WithHint(fmt.Errorf("unknown DEPLOY_APP %q", app), "run `local-deploy drivers` to list the drivers")
+	}
+	return deploy.ConfigDefaults(d), nil
+}
+
+// remote connects to the site's host and runs fn with the resulting Deps.
+func (inv *invocation) remote(ctx context.Context, s deploy.Site, fn func(deploy.Deps) error) error {
+	conn, err := inv.Connect(ctx, s.Config, inv.prompt)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	return fn(deploy.Deps{
+		Host:    conn,
+		Proxy:   inv.Proxy(conn),
+		Docker:  inv.Docker,
+		Console: inv.con,
+		Prompt:  inv.prompt,
+		Now:     inv.Now,
+	})
+}
+
+// overrides returns the DEPLOY_* settings given by flags that were set on the command line.
+// keys maps flag names to setting keys.
+func overrides(c *cobra.Command, keys map[string]string) map[string]string {
+	m := map[string]string{}
+	for flag, key := range keys {
+		if f := c.Flags().Lookup(flag); f != nil && f.Changed {
+			m[key] = f.Value.String()
+		}
+	}
+	return m
+}

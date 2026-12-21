@@ -1,4 +1,4 @@
-package server
+package deploy
 
 import (
 	"context"
@@ -68,9 +68,12 @@ func PollHealth(ctx context.Context, dialTCP TCPDialer, opts PollOptions) (time.
 		if probeErr == nil && statusCode == http.StatusOK {
 			return latency, nil
 		}
-		if probeErr != nil {
+		switch {
+		case probeErr != nil && deadlineCtx.Err() != nil && lastFailure != "":
+			// Our own deadline cut this probe short; the previous failure says more.
+		case probeErr != nil:
 			lastFailure = probeErr.Error()
-		} else {
+		default:
 			lastFailure = fmt.Sprintf("HTTP %d", statusCode)
 		}
 

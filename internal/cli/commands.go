@@ -1,0 +1,364 @@
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"runtime/debug"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/spf13/cobra"
+
+	"github.com/geneowak/local-deploy/internal/config"
+	"github.com/geneowak/local-deploy/internal/deploy"
+	"github.com/geneowak/local-deploy/internal/drivers"
+	"github.com/geneowak/local-deploy/internal/setup"
+	"github.com/geneowak/local-deploy/internal/ui"
+)
+
+// version is the release version, set at build time with
+// -ldflags "-X github.com/geneowak/local-deploy/internal/cli.version=v1.2.3".
+var version string
+
+func (a *App) newRoot() *cobra.Command {
+	inv := &invocation{App: a}
+	ci, _ := a.LookupEnv("CI")
+	root := &cobra.Command{
+		Use:   "local-deploy",
+		Short: "Zero-downtime Docker Compose deploys from your machine to a server over SSH",
+		Long: `local-deploy builds your app's Docker image locally, sends it to your server over SSH
+and switches traffic to it with no downtime.
+
+Each environment is one file in the project: .env.deploy.<env>, for example
+.env.deploy.production. Choose it with -e <env>; with a single environment, -e is optional.
+Never commit these files: they hold server details and secrets.`,
+		SilenceUsage:      true,
+		SilenceErrors:     true,
+		PersistentPreRun:  func(*cobra.Command, []string) { inv.start() },
+		CompletionOptions: cobra.CompletionOptions{HiddenDefaultCmd: true},
+	}
+	root.SetIn(a.In)
+	root.SetOut(a.Out)
+	root.SetErr(a.Err)
+	f := root.PersistentFlags()
+	f.StringVarP(&inv.env, "env", "e", "", "environment: loads .env.deploy.<env>")
+	f.StringVarP(&inv.configFile, "config", "c", "", "env file to load instead of .env.deploy.<env>")
+	f.BoolVarP(&inv.verbose, "verbose", "v", false, "stream docker build output")
+	f.BoolVar(&inv.noTTY, "no-tty", ci == "true", "never prompt; plain output (default when CI=true)")
+
+	root.AddGroup(&cobra.Group{ID: "project", Title: "Project:"}, &cobra.Group{ID: "server", Title: "Server:"})
+	for _, c := range []*cobra.Command{inv.setupCmd(), inv.driversCmd()} {
+		c.GroupID = "project"
+		root.AddCommand(c)
+	}
+	for _, c := range []*cobra.Command{
+		inv.checkCmd(), inv.initCmd(), inv.deployCmd(), inv.statusCmd(), inv.rollbackCmd(),
+		inv.sslCmd(), inv.logsCmd(), inv.destroyCmd(), inv.cleanupCmd(),
+	} {
+		c.GroupID = "server"
+		root.AddCommand(c)
+	}
+	root.AddCommand(inv.versionCmd())
+	return root
+}
+
+func (inv *invocation) setupCmd() *cobra.Command {
+	var opts setup.Options
+	c := &cobra.Command{
+		Use:       "setup <app>",
+		Short:     "Add a Dockerfile, compose file and .env.deploy.example for an app driver",
+		Args:      cobra.ExactArgs(1),
+		ValidArgs: drivers.Names(),
+		RunE: func(c *cobra.Command, args []string) error {
+			d, ok := drivers.Lookup(args[0])
+			if !ok {
+				return ui.WithHint(fmt.Errorf("unknown app driver %q", args[0]), "run `local-deploy drivers` to list the drivers")
+			}
+			dir := inv.Dir
+			if dir == "" {
+				dir = "."
+			}
+			opts.Driver, opts.ProjectDir = d, dir
+			opts.ConfirmOverwrite = func(conflicts []string) (bool, error) {
+				fmt.Fprintf(inv.Err, "These files exist and will be replaced:\n  %s\n", strings.Join(conflicts, "\n  "))
+				return inv.prompt.Confirm("Replace them?")
+			}
+			res, err := setup.Run(opts)
+			if err != nil {
+				return err
+			}
+			for _, f := range res.WrittenFiles {
+				fmt.Fprintf(inv.Out, "created %s\n", f)
+			}
+			if res.GitignoreUpdated {
+				fmt.Fprintln(inv.Out, "updated .gitignore to keep .env.deploy.* files out of git")
+			}
+			fmt.Fprintf(inv.Out, "\nNext: copy %[1]sexample to %[1]sproduction, fill it in, then run `local-deploy check`.\n", config.EnvFilePrefix)
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&opts.Force, "force", false, "replace existing files (after confirming)")
+	c.Flags().BoolVar(&opts.WithNginx, "with-nginx", false, "also copy the nginx templates to .deploy/nginx for editing")
+	return c
+}
+
+func (inv *invocation) driversCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "drivers",
+		Short: "List the app drivers",
+		Args:  cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			w := tabwriter.NewWriter(inv.Out, 0, 4, 2, ' ', 0)
+			for _, d := range drivers.Builtin {
+				fmt.Fprintf(w, "%s\t%s\n", d.Name, d.Description)
+			}
+			return w.Flush()
+		},
+	}
+}
+
+func (inv *invocation) versionCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "version",
+		Short: "Print the version",
+		Args:  cobra.NoArgs,
+		Run: func(*cobra.Command, []string) {
+			info, _ := debug.ReadBuildInfo()
+			fmt.Fprintln(inv.Out, versionString(info))
+		},
+	}
+}
+
+// versionString describes the build: the release version, or the module version for
+// `go install` builds, plus the VCS revision when known (L-11).
+func versionString(info *debug.BuildInfo) string {
+	v, rev, dirty := version, "", false
+	if info != nil {
+		if v == "" {
+			v = info.Main.Version
+		}
+		for _, s := range info.Settings {
+			switch s.Key {
+			case "vcs.revision":
+				rev = s.Value
+			case "vcs.modified":
+				dirty = s.Value == "true"
+			}
+		}
+	}
+	if v == "" || v == "(devel)" {
+		v = "dev"
+	}
+	out := "local-deploy " + v
+	if rev = rev[:min(12, len(rev))]; rev != "" && !strings.Contains(v, rev) { // pseudo-versions already name it
+		out += " (" + rev
+		if dirty {
+			out += ", modified"
+		}
+		out += ")"
+	}
+	return out
+}
+
+func (inv *invocation) checkCmd() *cobra.Command {
+	var opts deploy.CheckOptions
+	c := &cobra.Command{
+		Use:   "check",
+		Short: "Validate the project and check the server, changing nothing",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			s, err := inv.site(c.Context(), overrides(c, map[string]string{"platform": "DEPLOY_PLATFORM"}))
+			if err != nil {
+				return err
+			}
+			return inv.remote(c.Context(), s, func(d deploy.Deps) error { return deploy.Check(c.Context(), d, s, opts) })
+		},
+	}
+	c.Flags().String("platform", "", "build platform: auto, linux/amd64, linux/arm64 or linux/arm/v7")
+	c.Flags().BoolVar(&opts.AllowPublicPorts, "allow-public-ports", false, "allow backing services to publish ports beyond 127.0.0.1")
+	return c
+}
+
+func (inv *invocation) initCmd() *cobra.Command {
+	var opts deploy.InitOptions
+	c := &cobra.Command{
+		Use:   "init",
+		Short: "Prepare the server: Docker, nginx, Certbot, firewall and the site directory",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			s, err := inv.site(c.Context(), overrides(c, map[string]string{"ufw": "DEPLOY_UFW"}))
+			if err != nil {
+				return err
+			}
+			return inv.remote(c.Context(), s, func(d deploy.Deps) error { return deploy.Init(c.Context(), d, s, opts) })
+		},
+	}
+	c.Flags().BoolVar(&opts.Force, "force", false, "do not ask for confirmation")
+	c.Flags().Bool("ufw", true, "enable the UFW firewall, allowing SSH, 80 and 443 (--ufw=false to skip)")
+	return c
+}
+
+func (inv *invocation) deployCmd() *cobra.Command {
+	var opts deploy.DeployOptions
+	c := &cobra.Command{
+		Use:   "deploy",
+		Short: "Build, ship and switch traffic to a new release",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			s, err := inv.site(c.Context(), overrides(c, map[string]string{
+				"platform":      "DEPLOY_PLATFORM",
+				"transfer":      "DEPLOY_TRANSFER_MODE",
+				"ssl-email":     "DEPLOY_SSL_EMAIL",
+				"keep-releases": "DEPLOY_KEEP_RELEASES",
+			}))
+			if err != nil {
+				return err
+			}
+			opts.Verbose = inv.verbose
+			return inv.remote(c.Context(), s, func(d deploy.Deps) error { return deploy.Deploy(c.Context(), d, s, opts) })
+		},
+	}
+	c.Flags().BoolVar(&opts.Force, "force", false, "do not ask for confirmation")
+	c.Flags().String("platform", "", "build platform: auto, linux/amd64, linux/arm64 or linux/arm/v7")
+	c.Flags().String("transfer", "", "image transfer: stream or file (resumable)")
+	c.Flags().BoolVar(&opts.SetupSSL, "setup-ssl", false, "enable HTTPS after the deploy")
+	c.Flags().String("ssl-email", "", "Let's Encrypt account email")
+	c.Flags().BoolVar(&opts.AllowPublicPorts, "allow-public-ports", false, "allow backing services to publish ports beyond 127.0.0.1")
+	c.Flags().Int("keep-releases", config.DefaultKeepReleases, "number of release images to keep on the server")
+	return c
+}
+
+func (inv *invocation) statusCmd() *cobra.Command {
+	var asJSON bool
+	c := &cobra.Command{
+		Use:   "status",
+		Short: "Show the live release, slot health, containers and certificate",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			s, err := inv.site(c.Context(), nil)
+			if err != nil {
+				return err
+			}
+			return inv.remote(c.Context(), s, func(d deploy.Deps) error {
+				r, err := deploy.Status(c.Context(), d, s)
+				if err != nil {
+					return err
+				}
+				if asJSON {
+					enc := json.NewEncoder(inv.Out)
+					enc.SetIndent("", "  ")
+					return enc.Encode(r)
+				}
+				_, err = fmt.Fprintln(inv.Out, ui.NewConsole(inv.Out, inv.noTTY).RenderCard(s.Config.Domain, r.Text()))
+				return err
+			})
+		},
+	}
+	c.Flags().BoolVar(&asJSON, "json", false, "print the report as JSON")
+	return c
+}
+
+func (inv *invocation) rollbackCmd() *cobra.Command {
+	var force bool
+	c := &cobra.Command{
+		Use:   "rollback",
+		Short: "Move traffic back to the previous release, if the app driver allows it",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			s, err := inv.site(c.Context(), nil)
+			if err != nil {
+				return err
+			}
+			// Decide before connecting, so a refused rollback fails without touching the server.
+			decision, err := deploy.EvaluateRollback(s.Driver, s.Config.DisableRollback, force)
+			if err != nil {
+				return err
+			}
+			return inv.remote(c.Context(), s, func(d deploy.Deps) error { return deploy.Rollback(c.Context(), d, s, decision) })
+		},
+	}
+	c.Flags().BoolVar(&force, "force", false, "do not ask for confirmation; required for app drivers that guard rollback")
+	return c
+}
+
+func (inv *invocation) sslCmd() *cobra.Command {
+	var opts deploy.SSLOptions
+	c := &cobra.Command{
+		Use:   "ssl",
+		Short: "Get a Let's Encrypt certificate and serve the site over HTTPS",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			s, err := inv.site(c.Context(), overrides(c, map[string]string{"email": "DEPLOY_SSL_EMAIL"}))
+			if err != nil {
+				return err
+			}
+			return inv.remote(c.Context(), s, func(d deploy.Deps) error { return deploy.SSL(c.Context(), d, s, opts) })
+		},
+	}
+	c.Flags().BoolVar(&opts.Force, "force", false, "do not ask for confirmation")
+	c.Flags().String("email", "", "Let's Encrypt account email")
+	return c
+}
+
+func (inv *invocation) logsCmd() *cobra.Command {
+	var opts deploy.LogsOptions
+	c := &cobra.Command{
+		Use:   "logs",
+		Short: "Show container logs from the server",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			if opts.Tail < 0 {
+				return errors.New("--tail must not be negative")
+			}
+			s, err := inv.site(c.Context(), nil)
+			if err != nil {
+				return err
+			}
+			opts.Stdout, opts.Stderr = inv.Out, inv.Err
+			return inv.remote(c.Context(), s, func(d deploy.Deps) error { return deploy.Logs(c.Context(), d, s, opts) })
+		},
+	}
+	c.Flags().BoolVarP(&opts.Follow, "follow", "f", false, "keep streaming new lines")
+	c.Flags().IntVar(&opts.Tail, "tail", 100, "number of recent lines per container")
+	c.Flags().StringVar(&opts.Service, "service", "", "compose service to show, such as redis or queue (default: the live slot)")
+	c.Flags().BoolVar(&opts.All, "all", false, "show every service")
+	c.MarkFlagsMutuallyExclusive("service", "all")
+	return c
+}
+
+func (inv *invocation) destroyCmd() *cobra.Command {
+	var opts deploy.DestroyOptions
+	c := &cobra.Command{
+		Use:   "destroy",
+		Short: "Take the site offline, keeping its data, so that deploy can restore it",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			s, err := inv.site(c.Context(), nil)
+			if err != nil {
+				return err
+			}
+			return inv.remote(c.Context(), s, func(d deploy.Deps) error { return deploy.Destroy(c.Context(), d, s, opts) })
+		},
+	}
+	c.Flags().BoolVar(&opts.Force, "force", false, "do not ask to type the domain")
+	return c
+}
+
+func (inv *invocation) cleanupCmd() *cobra.Command {
+	var opts deploy.CleanupOptions
+	c := &cobra.Command{
+		Use:   "cleanup",
+		Short: "After destroy, permanently delete the site's volumes, data and certificates",
+		Args:  cobra.NoArgs,
+		RunE: func(c *cobra.Command, _ []string) error {
+			s, err := inv.site(c.Context(), nil)
+			if err != nil {
+				return err
+			}
+			return inv.remote(c.Context(), s, func(d deploy.Deps) error { return deploy.Cleanup(c.Context(), d, s, opts) })
+		},
+	}
+	c.Flags().BoolVar(&opts.Force, "force", false, "do not ask to type the domain")
+	return c
+}

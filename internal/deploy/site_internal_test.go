@@ -1,4 +1,4 @@
-package server
+package deploy
 
 import (
 	"context"
@@ -13,8 +13,9 @@ import (
 	"github.com/geneowak/local-deploy/internal/driver"
 )
 
+// sudoRecorder records RunSudo; any other Host method panics.
 type sudoRecorder struct {
-	HostClient
+	Host
 	sudo []string
 }
 
@@ -78,16 +79,18 @@ func TestPreparePaths_NeverRecursive(t *testing.T) {
 	}
 }
 
-func TestTemplates_ProjectOverrides(t *testing.T) {
+func TestNewSite_TemplateOverrides(t *testing.T) {
 	base := fstest.MapFS{"upstream.conf.tmpl": {Data: []byte("base")}, "site_http.conf.tmpl": {Data: []byte("base")}}
 	d := &driver.Driver{Templates: base}
 	cfg := &config.Config{NginxTemplateDir: ".deploy/nginx"}
+	read := func(fsys fs.FS, name string) string {
+		data, _ := fs.ReadFile(fsys, name)
+		return string(data)
+	}
 
 	project := t.TempDir()
-	if got := Templates(d, cfg, project); got == nil {
-		t.Fatal("nil templates")
-	} else if data, _ := fs.ReadFile(got, "site_http.conf.tmpl"); string(data) != "base" {
-		t.Fatalf("without overrides: %q", data)
+	if got := NewSite(d, cfg, nil, project).Templates; read(got, "site_http.conf.tmpl") != "base" {
+		t.Fatal("templates changed without overrides")
 	}
 	dir := filepath.Join(project, ".deploy", "nginx")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -96,53 +99,12 @@ func TestTemplates_ProjectOverrides(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "site_http.conf.tmpl"), []byte("mine"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got := Templates(d, cfg, project)
-	if data, _ := fs.ReadFile(got, "site_http.conf.tmpl"); string(data) != "mine" {
-		t.Fatalf("override not applied: %q", data)
+	got := NewSite(d, cfg, nil, project).Templates
+	if read(got, "site_http.conf.tmpl") != "mine" || read(got, "upstream.conf.tmpl") != "base" {
+		t.Fatalf("overlay: site=%q upstream=%q", read(got, "site_http.conf.tmpl"), read(got, "upstream.conf.tmpl"))
 	}
-	if data, _ := fs.ReadFile(got, "upstream.conf.tmpl"); string(data) != "base" {
-		t.Fatalf("fallback broken: %q", data)
-	}
-	if Templates(d, cfg, "") == nil {
-		t.Fatal("empty project dir must return driver templates")
-	}
-}
-
-func TestEvaluateRollback(t *testing.T) {
-	forbidden := &driver.Driver{Name: "laravel", Rollback: driver.RollbackPolicy{Mode: driver.RollbackForbidden, Reason: "migrations"}}
-	guarded := &driver.Driver{Name: "go", Rollback: driver.RollbackPolicy{Mode: driver.RollbackGuarded, Reason: "migrations"}}
-	allowed := &driver.Driver{Name: "spa"}
-
-	tests := []struct {
-		name            string
-		d               *driver.Driver
-		disabled, force bool
-		wantErr         string
-		want            RollbackDecision
-	}{
-		{"forbidden even with force", forbidden, false, true, "not available for laravel", RollbackDecision{}},
-		{"guarded by default", guarded, true, true, "DEPLOY_DISABLE_ROLLBACK=false", RollbackDecision{}},
-		{"guarded needs force", guarded, false, false, "needs --force", RollbackDecision{}},
-		{"guarded allowed", guarded, false, true, "", RollbackDecision{ConfirmMigration: true}},
-		{"allowed asks", allowed, false, false, "", RollbackDecision{ConfirmStandard: true}},
-		{"allowed forced", allowed, false, true, "", RollbackDecision{}},
-		{"allowed but disabled", allowed, true, true, "DEPLOY_DISABLE_ROLLBACK=true", RollbackDecision{}},
-		{"unknown mode", &driver.Driver{Rollback: driver.RollbackPolicy{Mode: 9}}, false, false, "unknown rollback mode", RollbackDecision{}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := EvaluateRollback(tt.d, tt.disabled, tt.force)
-			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("error = %v, want %q", err, tt.wantErr)
-				}
-				return
-			}
-			got.MigrationWarning = ""
-			if err != nil || got != tt.want {
-				t.Fatalf("EvaluateRollback = %+v, %v; want %+v", got, err, tt.want)
-			}
-		})
+	if NewSite(d, cfg, nil, "").Templates == nil {
+		t.Fatal("no project dir must keep the driver's templates")
 	}
 }
 
@@ -154,5 +116,25 @@ func TestConfigDefaults(t *testing.T) {
 	d.Rollback.Mode = driver.RollbackGuarded
 	if !ConfigDefaults(d).DisableRollback {
 		t.Fatal("guarded drivers must disable rollback by default")
+	}
+}
+
+func TestComposeCmd(t *testing.T) {
+	tests := []struct {
+		cmd  composeCmd
+		args []string
+		want string
+	}{
+		{siteCompose("/opt/d/x", ""), []string{"up", "-d"},
+			"cd '/opt/d/x' && APP_IMAGE=unused docker compose --env-file shared/.env up -d"},
+		{siteCompose("/opt/d/x", "x-app:1", "blue"), []string{"exec", "-T", "app-blue", "sh", "-c", "echo 'hi' && rm -rf $HOME"},
+			`cd '/opt/d/x' && APP_IMAGE=x-app:1 docker compose --env-file shared/.env --profile blue exec -T app-blue sh -c 'echo '\''hi'\'' && rm -rf $HOME'`},
+		{siteCompose("/opt/it's", "a b", allProfiles...), []string{"ps"},
+			`cd '/opt/it'\''s' && APP_IMAGE='a b' docker compose --env-file shared/.env --profile blue --profile green --profile sidecars ps`},
+	}
+	for _, tt := range tests {
+		if got := tt.cmd.String(tt.args...); got != tt.want {
+			t.Errorf("got  %s\nwant %s", got, tt.want)
+		}
 	}
 }

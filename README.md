@@ -102,7 +102,7 @@ go install github.com/geneowak/local-deploy@latest
 ```bash
 git clone https://github.com/geneowak/local-deploy.git
 cd local-deploy
-go build -trimpath -ldflags="-s -w -X github.com/geneowak/local-deploy/cmd.Version=v0.1.0" -o local-deploy .
+go build -trimpath -ldflags="-s -w -X github.com/geneowak/local-deploy/internal/cli.version=v0.1.0" -o local-deploy .
 sudo mv local-deploy /usr/local/bin/
 ```
 

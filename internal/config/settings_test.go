@@ -47,11 +47,29 @@ func parse(t *testing.T, values map[string]string, opts Options) *Config {
 	return cfg
 }
 
+// fixed returns a Defaults lookup that knows only the laravel driver.
+func fixed(d Defaults) func(string) (Defaults, error) {
+	return func(app string) (Defaults, error) {
+		if app != "laravel" {
+			return Defaults{}, fmt.Errorf("unknown DEPLOY_APP %q", app)
+		}
+		return d, nil
+	}
+}
+
+func TestParse_UnknownDriver(t *testing.T) {
+	values := required()
+	values["DEPLOY_APP"] = "Rails"
+	if _, _, err := Parse(values, Options{LookupEnv: noEnv, Defaults: fixed(Defaults{})}); err == nil || !strings.Contains(err.Error(), `"rails"`) {
+		t.Fatalf("Parse with an unknown driver = %v", err)
+	}
+}
+
 func TestParse_DefaultsAndDriverFallbacks(t *testing.T) {
-	cfg, appEnv, err := Parse(required(), Options{LookupEnv: noEnv, Defaults: Defaults{
+	cfg, appEnv, err := Parse(required(), Options{LookupEnv: noEnv, Defaults: fixed(Defaults{
 		ContainerPort: 9000, ContainerUID: 1337, ContainerGID: 1000, HealthPath: "/up",
 		ClientMaxBodySize: "20m", StopGracePeriod: time.Minute, DisableRollback: true,
-	}})
+	})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +129,7 @@ func TestParse_EverySetting(t *testing.T) {
 		"DEPLOY_POST_START_CMD", "  php artisan cache:clear ",
 		"DEPLOY_KEEP_RELEASES", "5",
 		"DEPLOY_DISABLE_ROLLBACK", "0",
-	), Options{Defaults: Defaults{DisableRollback: true}})
+	), Options{Defaults: fixed(Defaults{DisableRollback: true})})
 
 	checks := []struct {
 		name      string
@@ -361,17 +379,6 @@ func TestValidatePlatform(t *testing.T) {
 		if err := ValidatePlatform(bad); err == nil {
 			t.Errorf("ValidatePlatform(%q) succeeded", bad)
 		}
-	}
-}
-
-func TestNormalizeUnameArch(t *testing.T) {
-	for uname, want := range map[string]string{"x86_64\n": "linux/amd64", "aarch64": "linux/arm64", "armv7l": "linux/arm/v7"} {
-		if got, err := NormalizeUnameArch(uname); err != nil || got != want {
-			t.Errorf("NormalizeUnameArch(%q) = %q, %v", uname, got, err)
-		}
-	}
-	if _, err := NormalizeUnameArch("s390x"); err == nil {
-		t.Error("expected unsupported architecture error")
 	}
 }
 

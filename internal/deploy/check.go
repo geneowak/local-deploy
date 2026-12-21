@@ -1,0 +1,145 @@
+package deploy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/geneowak/local-deploy/internal/compose"
+	"github.com/geneowak/local-deploy/internal/config"
+	"github.com/geneowak/local-deploy/internal/proxy"
+	"github.com/geneowak/local-deploy/internal/ui"
+)
+
+// CheckOptions are the command-line options of `check`.
+type CheckOptions struct {
+	AllowPublicPorts bool
+}
+
+// project is the validated local project: what a deploy builds and ships.
+type project struct {
+	buildArgs map[string]string
+	compose   []byte
+	inspect   compose.Inspection
+}
+
+// validateProject checks the local files a deploy needs without touching the host: the
+// Dockerfile and its build args, the compose file, the driver's rules and the nginx templates.
+func validateProject(ctx context.Context, con *ui.Console, s Site, allowPublicPorts bool) (project, error) {
+	var p project
+	cfg := s.Config
+
+	dockerfile, err := os.ReadFile(filepath.Join(s.Project, filepath.FromSlash(cfg.Dockerfile)))
+	if err != nil {
+		return p, fmt.Errorf("read Dockerfile: %w", err)
+	}
+	args, warnings, err := s.Driver.BuildArgs(ctx, s.Project, s.AppEnv, cfg.BuildArgs, string(dockerfile))
+	if err != nil {
+		return p, err
+	}
+	p.buildArgs = args
+
+	p.compose, err = os.ReadFile(filepath.Join(s.Project, filepath.FromSlash(cfg.ComposeFile)))
+	if err != nil {
+		return p, fmt.Errorf("read compose file: %w", err)
+	}
+	p.inspect, err = compose.ValidateBytes(ctx, p.compose, compose.ValidationOptions{
+		ProjectName:      cfg.SanitizedDomain,
+		WorkingDir:       s.Project,
+		AppEnv:           s.AppEnv,
+		AllowPublicPorts: allowPublicPorts,
+	})
+	if err != nil {
+		return p, err
+	}
+	warnings = append(warnings, p.inspect.Warnings...)
+
+	driverWarnings, err := s.Driver.Validate(s.AppEnv)
+	if err != nil {
+		return p, err
+	}
+	warnings = append(warnings, driverWarnings...)
+
+	if err := proxy.ValidateTemplates(s.proxySite(portRangeStart, false)); err != nil {
+		return p, fmt.Errorf("nginx templates: %w", err)
+	}
+	for _, w := range warnings {
+		con.Warnf("%s", w)
+	}
+	return p, nil
+}
+
+// buildPlatform returns the platform to build for: the host's, which DEPLOY_PLATFORM must
+// match unless it is "auto".
+func buildPlatform(ctx context.Context, h Host, configured string) (string, error) {
+	if err := config.ValidatePlatform(configured); err != nil {
+		return "", err
+	}
+	hostPlatform, err := h.Platform(ctx)
+	if err != nil {
+		return "", err
+	}
+	if configured != "auto" && configured != hostPlatform {
+		return "", ui.WithHint(
+			fmt.Errorf("DEPLOY_PLATFORM is %s but the host is %s", configured, hostPlatform),
+			"set DEPLOY_PLATFORM=auto or "+hostPlatform)
+	}
+	return hostPlatform, nil
+}
+
+// Check validates the local project and checks, without changing anything, that the host
+// is ready for a deploy: SSH, sudo, Docker Compose, nginx, platform and free ports.
+func Check(ctx context.Context, d Deps, s Site, opts CheckOptions) error {
+	con, cfg := d.Console, s.Config
+
+	con.Stepf("Validating project files")
+	p, err := validateProject(ctx, con, s, opts.AllowPublicPorts)
+	if err != nil {
+		return err
+	}
+	con.Successf("Project valid (%d build arg(s), %d backing service(s), %d sidecar(s))",
+		len(p.buildArgs), len(p.inspect.BackingServices), len(p.inspect.SidecarServices))
+
+	con.Stepf("Checking the local Docker daemon")
+	if err := d.Docker.CheckDaemon(ctx); err != nil {
+		return err
+	}
+
+	con.Stepf("Checking SSH, sudo and platform on %s", cfg.Host)
+	platform, err := buildPlatform(ctx, d.Host, cfg.Platform)
+	if err != nil {
+		return err
+	}
+	if _, err := d.Host.RunSudo(ctx, "true"); err != nil {
+		return fmt.Errorf("sudo: %w", err)
+	}
+	con.Successf("SSH and sudo work (build platform %s)", platform)
+
+	con.Stepf("Checking Docker Compose and nginx on the host")
+	out, err := d.Host.Run(ctx, "docker compose version")
+	if err != nil {
+		return ui.WithHint(fmt.Errorf("docker compose is not available on the host: %w", err), "run `local-deploy init` first")
+	}
+	con.Infof("%s", strings.TrimSpace(out))
+	st, err := d.Proxy.Status(ctx, cfg.Domain, cfg.SanitizedDomain)
+	if err != nil {
+		return err
+	}
+	if !st.ServiceActive {
+		return ui.WithHint(errors.New("nginx is not running on the host"), "run `local-deploy init` first")
+	}
+
+	state, err := LoadState(ctx, d.Host, s.dir())
+	if err != nil {
+		return err
+	}
+	blue, green, err := AllocatePorts(ctx, d.Host, cfg, state)
+	if err != nil {
+		return err
+	}
+	con.Successf("Host ready (blue/green ports %d/%d)", blue, green)
+	return nil
+}

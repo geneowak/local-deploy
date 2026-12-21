@@ -155,6 +155,9 @@ var settings = []setting{
 		set: boolSetting(func(c *Config, b bool) { c.DisableRollback = b })},
 }
 
+// appSetting is DEPLOY_APP, which Parse resolves first to learn the driver's defaults.
+var appSetting, _ = lookupSetting("DEPLOY_APP")
+
 func lookupSetting(key string) (setting, bool) {
 	i := slices.IndexFunc(settings, func(s setting) bool { return s.Key == key })
 	if i < 0 {

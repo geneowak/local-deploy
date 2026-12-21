@@ -97,17 +97,13 @@ type Config struct {
 	KeepReleases    int
 	DisableRollback bool
 	TransferMode    string // "stream" or "file"
-
-	// Per-invocation command-line options. They are not settings; the next commit moves
-	// them into the deploy package's option structs.
-	AllowPublicPorts bool
-	Force            bool
-	SetupSSL         bool
 }
 
 // Options control how an env file is turned into a Config.
 type Options struct {
-	Defaults Defaults
+	// Defaults returns the fallbacks of the DEPLOY_APP driver, which the file names; an
+	// error (for example an unknown driver) fails Parse. Nil means no driver defaults.
+	Defaults func(app string) (Defaults, error)
 	// Overrides are DEPLOY_* values from command-line flags (for example --platform);
 	// they take precedence over the file.
 	Overrides map[string]string
@@ -128,7 +124,13 @@ func Parse(values map[string]string, opts Options) (*Config, map[string]string, 
 		lookup = os.LookupEnv
 	}
 
-	d := opts.Defaults
+	var d Defaults
+	if app, _ := resolve(appSetting, deployEnv, opts.Overrides, lookup); app != "" && opts.Defaults != nil {
+		var err error
+		if d, err = opts.Defaults(strings.ToLower(app)); err != nil {
+			return nil, nil, err
+		}
+	}
 	cfg := &Config{
 		ContainerPort:     d.ContainerPort,
 		ContainerUID:      d.ContainerUID,
@@ -305,20 +307,6 @@ func ValidatePlatform(platform string) error {
 		}
 	}
 	return nil
-}
-
-// NormalizeUnameArch maps `uname -m` output to a Docker platform such as "linux/amd64".
-func NormalizeUnameArch(uname string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(uname)) {
-	case "x86_64", "amd64":
-		return "linux/amd64", nil
-	case "aarch64", "arm64":
-		return "linux/arm64", nil
-	case "armv7l", "armhf":
-		return "linux/arm/v7", nil
-	default:
-		return "", fmt.Errorf("unsupported remote architecture %q", strings.TrimSpace(uname))
-	}
 }
 
 // ExpandHome expands a leading "~/" to the current user's home directory.

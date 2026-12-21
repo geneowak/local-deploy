@@ -1,0 +1,312 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/geneowak/local-deploy/internal/config"
+	"github.com/geneowak/local-deploy/internal/deploy"
+	"github.com/geneowak/local-deploy/internal/docker"
+	"github.com/geneowak/local-deploy/internal/proxy"
+	"github.com/geneowak/local-deploy/internal/ui"
+)
+
+// fakeConn is a host with nothing deployed on it.
+type fakeConn struct{ closed bool }
+
+func (*fakeConn) Run(context.Context, string) (string, error)     { return "", nil }
+func (*fakeConn) RunSudo(context.Context, string) (string, error) { return "", nil }
+func (*fakeConn) RunStreaming(_ context.Context, _ string, stdin io.Reader, _, _ io.Writer) error {
+	if stdin != nil {
+		_, _ = io.Copy(io.Discard, stdin)
+	}
+	return nil
+}
+func (*fakeConn) ReadFile(_ context.Context, name string) ([]byte, error) {
+	return nil, &fs.PathError{Op: "read", Path: name, Err: fs.ErrNotExist}
+}
+func (*fakeConn) WriteFile(context.Context, string, []byte, fs.FileMode) error { return nil }
+func (*fakeConn) DialTCP(context.Context, string) (net.Conn, error) {
+	return nil, errors.New("no network")
+}
+func (*fakeConn) Platform(context.Context) (string, error) { return "linux/amd64", nil }
+func (*fakeConn) Lock(context.Context, string) (func() error, error) {
+	return func() error { return nil }, nil
+}
+func (*fakeConn) Reconnect(context.Context) error { return nil }
+func (c *fakeConn) Close() error {
+	c.closed = true
+	return nil
+}
+
+type nopProxy struct{}
+
+func (nopProxy) Install(context.Context) error                       { return nil }
+func (nopProxy) ApplySite(context.Context, proxy.Site) error         { return nil }
+func (nopProxy) SwitchUpstream(context.Context, proxy.Site) error    { return nil }
+func (nopProxy) EnableTLS(context.Context, proxy.Site, string) error { return nil }
+func (nopProxy) RemoveSite(context.Context, string) error            { return nil }
+func (nopProxy) DeleteCertificate(context.Context, string) error     { return nil }
+func (nopProxy) Status(context.Context, string, string) (proxy.Status, error) {
+	return proxy.Status{ServiceActive: true}, nil
+}
+
+type nopDocker struct{}
+
+func (nopDocker) CheckDaemon(context.Context) error                        { return nil }
+func (nopDocker) Build(context.Context, docker.BuildSpec, io.Writer) error { return nil }
+func (nopDocker) InspectSize(context.Context, string) (int64, error)       { return 1, nil }
+func (nopDocker) Save(context.Context, string) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader("x")), nil
+}
+
+// testApp is an App in dir whose connections are recorded instead of dialed.
+type testApp struct {
+	*App
+	out, err  *bytes.Buffer
+	connected []*config.Config
+	conn      *fakeConn
+}
+
+func newTestApp(t *testing.T, dir, input string, env map[string]string) *testApp {
+	t.Helper()
+	ta := &testApp{out: &bytes.Buffer{}, err: &bytes.Buffer{}, conn: &fakeConn{}}
+	ta.App = &App{
+		In:  strings.NewReader(input),
+		Out: ta.out,
+		Err: ta.err,
+		Dir: dir,
+		LookupEnv: func(k string) (string, bool) {
+			v, ok := env[k]
+			return v, ok
+		},
+		Connect: func(_ context.Context, cfg *config.Config, _ *ui.Prompter) (Conn, error) {
+			ta.connected = append(ta.connected, cfg)
+			return ta.conn, nil
+		},
+		Docker: nopDocker{},
+		Proxy:  func(deploy.Host) proxy.Proxy { return nopProxy{} },
+		Now:    func() time.Time { return time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC) },
+	}
+	return ta
+}
+
+// project scaffolds an app in a new directory and creates the named environments from
+// its example env file.
+func project(t *testing.T, app string, envs ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := newTestApp(t, dir, "", nil).Run(t.Context(), []string{"setup", app}); err != nil {
+		t.Fatalf("setup %s: %v", app, err)
+	}
+	example, err := os.ReadFile(filepath.Join(dir, ".env.deploy.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, env := range envs {
+		data := strings.ReplaceAll(string(example), "example.com", env+".example.com")
+		data += "DEPLOY_HEALTH_TIMEOUT=1\nDEPLOY_HEALTH_INTERVAL=1\nDEPLOY_HEALTH_INITIAL_DELAY=0\n" // fail fast
+		if err := os.WriteFile(filepath.Join(dir, ".env.deploy."+env), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestSetup(t *testing.T) {
+	dir := t.TempDir()
+	ta := newTestApp(t, dir, "", nil)
+	if err := ta.Run(t.Context(), []string{"setup", "go"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"Dockerfile", "docker-compose.deploy.yml", ".env.deploy.example", ".gitignore"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Errorf("setup did not create %s", f)
+		}
+	}
+	if !strings.Contains(ta.out.String(), "created Dockerfile") || !strings.Contains(ta.out.String(), "local-deploy check") {
+		t.Fatalf("setup output:\n%s", ta.out.String())
+	}
+
+	if err := newTestApp(t, dir, "", nil).Run(t.Context(), []string{"setup", "go"}); err == nil {
+		t.Fatal("setup replaced existing files without --force")
+	}
+	err := newTestApp(t, dir, "", nil).Run(t.Context(), []string{"setup", "rails"})
+	if err == nil || !strings.Contains(ui.Hint(err), "local-deploy drivers") {
+		t.Fatalf("setup rails = %v (hint %q)", err, ui.Hint(err))
+	}
+	if err := newTestApp(t, dir, "", nil).Run(t.Context(), []string{"setup"}); err == nil {
+		t.Fatal("setup without an app was accepted")
+	}
+}
+
+func TestDriversAndVersion(t *testing.T) {
+	ta := newTestApp(t, t.TempDir(), "", nil)
+	if err := ta.Run(t.Context(), []string{"drivers"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"generic", "go", "laravel", "spa"} {
+		if !strings.Contains(ta.out.String(), name+" ") {
+			t.Errorf("drivers output lacks %s:\n%s", name, ta.out.String())
+		}
+	}
+	ta.out.Reset()
+	if err := ta.Run(t.Context(), []string{"version"}); err != nil || !strings.HasPrefix(ta.out.String(), "local-deploy ") {
+		t.Fatalf("version = %q, %v", ta.out.String(), err)
+	}
+
+	info := &debug.BuildInfo{Main: debug.Module{Version: "v0.3.0"}, Settings: []debug.BuildSetting{
+		{Key: "vcs.revision", Value: "0123456789abcdef0123"}, {Key: "vcs.modified", Value: "true"},
+	}}
+	if got := versionString(info); got != "local-deploy v0.3.0 (0123456789ab, modified)" {
+		t.Errorf("versionString = %q", got)
+	}
+	pseudo := &debug.BuildInfo{Main: debug.Module{Version: "v0.0.0-20261221152122-0123456789ab+dirty"}, Settings: info.Settings}
+	if got := versionString(pseudo); got != "local-deploy v0.0.0-20261221152122-0123456789ab+dirty" {
+		t.Errorf("versionString(pseudo-version) = %q", got)
+	}
+	if got := versionString(&debug.BuildInfo{Main: debug.Module{Version: "(devel)"}}); got != "local-deploy dev" {
+		t.Errorf("versionString(devel) = %q", got)
+	}
+	if got := versionString(nil); got != "local-deploy dev" {
+		t.Errorf("versionString(nil) = %q", got)
+	}
+}
+
+func TestEnvironmentSelection(t *testing.T) {
+	one := project(t, "spa", "production")
+	ta := newTestApp(t, one, "", nil)
+	if err := ta.Run(t.Context(), []string{"check"}); err != nil {
+		t.Fatalf("check with one environment: %v", err)
+	}
+	if len(ta.connected) != 1 || ta.connected[0].Domain != "app.production.example.com" || !ta.conn.closed {
+		t.Fatalf("connected = %+v, closed = %v", ta.connected, ta.conn.closed)
+	}
+
+	two := project(t, "spa", "production", "staging")
+	if err := newTestApp(t, two, "", nil).Run(t.Context(), []string{"check"}); err == nil || !strings.Contains(err.Error(), "-e <env>") {
+		t.Fatalf("check with two environments and no -e = %v", err)
+	}
+	ta = newTestApp(t, two, "", nil)
+	if err := ta.Run(t.Context(), []string{"check", "-e", "staging"}); err != nil || ta.connected[0].Domain != "app.staging.example.com" {
+		t.Fatalf("check -e staging = %v, %+v", err, ta.connected)
+	}
+	if err := newTestApp(t, two, "", nil).Run(t.Context(), []string{"status", "-e", "qa"}); err == nil {
+		t.Fatal("a missing environment was accepted")
+	}
+	ta = newTestApp(t, two, "", nil)
+	if err := ta.Run(t.Context(), []string{"check", "-c", ".env.deploy.staging"}); err != nil || ta.connected[0].Domain != "app.staging.example.com" {
+		t.Fatalf("check -c = %v", err)
+	}
+}
+
+func TestFlagsOverrideSettings(t *testing.T) {
+	dir := project(t, "go", "production")
+	ta := newTestApp(t, dir, "", nil)
+	// The platform override reaches the config; the fake host is amd64, so the deploy runs.
+	err := ta.Run(t.Context(), []string{"deploy", "--force", "--platform", "linux/amd64", "--keep-releases", "5", "--ssl-email", "ops@example.com"})
+	if err == nil || !strings.Contains(err.Error(), "health") {
+		t.Fatalf("deploy = %v, want it to reach the health check", err)
+	}
+	cfg := ta.connected[0]
+	if cfg.Platform != "linux/amd64" || cfg.KeepReleases != 5 || cfg.SSLEmail != "ops@example.com" {
+		t.Fatalf("overrides not applied: %+v", cfg)
+	}
+	err = newTestApp(t, dir, "", nil).Run(t.Context(), []string{"deploy", "--transfer", "carrier-pigeon"})
+	if err == nil || !strings.Contains(err.Error(), "DEPLOY_TRANSFER_MODE") {
+		t.Fatalf("deploy --transfer carrier-pigeon = %v", err)
+	}
+
+	ta = newTestApp(t, dir, "", nil)
+	_ = ta.Run(t.Context(), []string{"init", "--force", "--ufw=false"})
+	if ta.connected[0].UFW {
+		t.Fatal("--ufw=false did not turn UFW off")
+	}
+	ta = newTestApp(t, dir, "", nil)
+	_ = ta.Run(t.Context(), []string{"init", "--force"})
+	if !ta.connected[0].UFW {
+		t.Fatal("init without --ufw ignored the DEPLOY_UFW default")
+	}
+	if err := newTestApp(t, dir, "", nil).Run(t.Context(), []string{"logs", "--service", "x", "--all"}); err == nil {
+		t.Fatal("logs --service with --all was accepted")
+	}
+	if err := newTestApp(t, dir, "", nil).Run(t.Context(), []string{"logs", "--tail", "-1"}); err == nil {
+		t.Fatal("a negative --tail was accepted")
+	}
+}
+
+func TestRollback_RefusedBeforeConnecting(t *testing.T) {
+	dir := project(t, "laravel", "production")
+	ta := newTestApp(t, dir, "", nil)
+	err := ta.Run(t.Context(), []string{"rollback", "--force"})
+	if err == nil || !strings.Contains(err.Error(), "not available for laravel") || !strings.Contains(ui.Hint(err), "fix forward") {
+		t.Fatalf("rollback = %v (hint %q)", err, ui.Hint(err))
+	}
+	if len(ta.connected) != 0 {
+		t.Fatal("a refused rollback connected to the server")
+	}
+}
+
+func TestStatusJSON_OnlyJSONOnStdout(t *testing.T) {
+	dir := project(t, "spa", "production")
+	ta := newTestApp(t, dir, "", nil)
+	if err := ta.Run(t.Context(), []string{"status", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var report deploy.StatusReport
+	if err := json.Unmarshal(ta.out.Bytes(), &report); err != nil || report.Initialized {
+		t.Fatalf("stdout is not the JSON report: %v\n%s", err, ta.out.String())
+	}
+
+	ta = newTestApp(t, dir, "", nil)
+	if err := ta.Run(t.Context(), []string{"status"}); err != nil || !strings.Contains(ta.out.String(), "not initialized") {
+		t.Fatalf("status = %v\n%s", err, ta.out.String())
+	}
+}
+
+func TestPrompts(t *testing.T) {
+	dir := project(t, "spa", "production")
+
+	ta := newTestApp(t, dir, "n\n", nil)
+	if err := ta.Run(t.Context(), []string{"deploy"}); !errors.Is(err, ui.ErrAborted) {
+		t.Fatalf("declined deploy = %v", err)
+	}
+	if !strings.Contains(ta.err.String(), "Deploy spa to app.production.example.com") || ta.out.Len() != 0 {
+		t.Fatalf("the prompt must go to stderr only (M-12):\nstdout: %q\nstderr: %q", ta.out.String(), ta.err.String())
+	}
+
+	for _, args := range [][]string{{"deploy", "--no-tty"}, {"destroy"}} {
+		env := map[string]string{}
+		if args[0] == "destroy" {
+			env["CI"] = "true" // CI=true implies --no-tty
+		}
+		err := newTestApp(t, dir, "y\n", env).Run(t.Context(), args)
+		if !errors.Is(err, ui.ErrNotInteractive) || !strings.Contains(ui.Hint(err), "--force") {
+			t.Errorf("%v = %v (hint %q)", args, err, ui.Hint(err))
+		}
+	}
+}
+
+func TestUnknownDriverInEnvFile(t *testing.T) {
+	dir := project(t, "spa", "production")
+	file := filepath.Join(dir, ".env.deploy.production")
+	data, _ := os.ReadFile(file)
+	if err := os.WriteFile(file, []byte(strings.Replace(string(data), "DEPLOY_APP=spa", "DEPLOY_APP=rails", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := newTestApp(t, dir, "", nil).Run(t.Context(), []string{"check"})
+	if err == nil || !strings.Contains(err.Error(), `unknown DEPLOY_APP "rails"`) || ui.Hint(err) == "" {
+		t.Fatalf("check = %v (hint %q)", err, ui.Hint(err))
+	}
+}
