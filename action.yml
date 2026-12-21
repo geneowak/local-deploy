@@ -26,6 +26,12 @@ inputs:
     description: The project directory.
     required: false
     default: .
+  verify-signature:
+    description: >-
+      Verify the release's checksums.txt against its keyless cosign signature from this
+      repository's release workflow, before trusting the checksums. Installs cosign.
+    required: false
+    default: "true"
   binary:
     description: >-
       Path to a local-deploy binary to use instead of downloading one. For testing
@@ -35,11 +41,38 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Install local-deploy
+    - name: Resolve the version
+      id: version
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
         BINARY: ${{ inputs.binary }}
+        REPO: geneowak/local-deploy
+      run: |
+        set -euo pipefail
+        if [ -n "$BINARY" ]; then
+          exit 0
+        fi
+        if [ -z "$VERSION" ]; then
+          echo "::error::the local-deploy action needs a version input, such as v0.1.0"
+          exit 2
+        fi
+        if [ "$VERSION" = latest ]; then
+          VERSION=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")
+          VERSION=${VERSION##*/}
+        fi
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+    - name: Install cosign
+      if: inputs.binary == '' && inputs.verify-signature == 'true'
+      uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+    - name: Install local-deploy
+      shell: bash
+      env:
+        VERSION: ${{ steps.version.outputs.version }}
+        BINARY: ${{ inputs.binary }}
+        VERIFY: ${{ inputs.verify-signature }}
         REPO: geneowak/local-deploy
       run: |
         set -euo pipefail
@@ -48,14 +81,6 @@ runs:
         if [ -n "$BINARY" ]; then
           install -m 0755 "$BINARY" "$bin/local-deploy"
         else
-          if [ -z "$VERSION" ]; then
-            echo "::error::the local-deploy action needs a version input, such as v0.1.0"
-            exit 2
-          fi
-          if [ "$VERSION" = latest ]; then
-            VERSION=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")
-            VERSION=${VERSION##*/}
-          fi
           case "$RUNNER_OS" in
             Linux) os=linux ;;
             macOS) os=darwin ;;
@@ -71,7 +96,15 @@ runs:
           tmp=$(mktemp -d)
           curl -fsSL --retry 3 -o "$tmp/$archive" "$url/$archive"
           curl -fsSL --retry 3 -o "$tmp/checksums.txt" "$url/checksums.txt"
-          # Verify the archive against the release's checksums before running anything from it.
+          if [ "$VERIFY" = true ]; then
+            # checksums.txt must be signed by this repository's release workflow at that tag.
+            curl -fsSL --retry 3 -o "$tmp/checksums.txt.sigstore.json" "$url/checksums.txt.sigstore.json"
+            cosign verify-blob --bundle "$tmp/checksums.txt.sigstore.json" \
+              --certificate-identity "https://github.com/$REPO/.github/workflows/release.yml@refs/tags/$VERSION" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              "$tmp/checksums.txt"
+          fi
+          # Then the archive against the checksums, before running anything from it.
           want=$(awk -v f="$archive" '$2 == f { print $1 }' "$tmp/checksums.txt")
           if command -v sha256sum >/dev/null; then
             got=$(sha256sum "$tmp/$archive" | cut -d' ' -f1)

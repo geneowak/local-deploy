@@ -196,8 +196,10 @@ Know what this gives up. `ci setup` prints these caveats whenever it picks this 
 | `config` | The CI config's content. The Action writes it to a file only the job's user can read, in `$RUNNER_TEMP` outside the checkout, passes it as `--config`, and deletes it afterwards. |
 | `args` | The command line, such as `deploy --force` or `rollback --force`. Split on spaces; quotes are not interpreted. Empty: install only. |
 | `working-directory` | The project directory, default `.`. |
+| `verify-signature` | Default `true`: check `checksums.txt` against its keyless cosign signature from this repository's release workflow, before trusting it. |
 
-The Action checks the downloaded archive against the release's `checksums.txt` before running it.
+The Action verifies the release's signed `checksums.txt`, then the archive against it, before
+running anything.
 Inputs reach its scripts through environment variables only, never through `${{ }}` expressions in
 shell code.
 

@@ -1,0 +1,111 @@
+# Release build: `git tag v0.1.0 && git push origin v0.1.0` runs .github/workflows/release.yml,
+# which runs this. Try it locally with
+#
+#   go run github.com/goreleaser/goreleaser/v2@v2.20.6 release --snapshot --clean --skip=sign,sbom
+#
+# The names below are a contract: action.yml downloads
+# local-deploy_<version>_<os>_<arch>.tar.gz and checksums.txt (+ .sigstore.json), and
+# the GitLab template and generated workflows use ghcr.io/geneowak/local-deploy:<tag>.
+version: 2
+project_name: local-deploy
+
+before:
+  hooks:
+    - go mod tidy -diff
+
+# Build from the module proxy at the tag, so the build is verifiable and the binary's
+# build info names the release (`go version -m local-deploy`).
+gomod:
+  proxy: true
+
+builds:
+  - id: local-deploy
+    main: .
+    binary: local-deploy
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X github.com/geneowak/local-deploy/internal/cli.version={{ .Tag }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files: [LICENSE, README.md, SECURITY.md]
+    builds_info:
+      mtime: "{{ .CommitDate }}"
+
+checksum:
+  name_template: checksums.txt
+
+# An SBOM (syft) for each archive. They are listed in checksums.txt, which is signed.
+sboms:
+  - artifacts: archive
+
+# Keyless signature of checksums.txt, which covers every archive and SBOM. Verify with
+#   cosign verify-blob --bundle checksums.txt.sigstore.json \
+#     --certificate-identity https://github.com/geneowak/local-deploy/.github/workflows/release.yml@refs/tags/<tag> \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
+signs:
+  - cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args: [sign-blob, "--bundle=${signature}", "${artifact}", --yes]
+    artifacts: checksum
+    output: true
+
+# The image for CI jobs (templates/gitlab), for both architectures. Tags keep the v:
+# v0.1.0, plus v0 and latest for releases that are not pre-releases.
+dockers_v2:
+  - images: [ghcr.io/geneowak/local-deploy]
+    tags:
+      - "{{ .Tag }}"
+      - "{{ if not .Prerelease }}v{{ .Major }}{{ end }}"
+      - "{{ if not .Prerelease }}latest{{ end }}"
+    dockerfile: Dockerfile.release
+    platforms: [linux/amd64, linux/arm64]
+    labels:
+      org.opencontainers.image.title: "{{ .ProjectName }}"
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.created: "{{ .CommitDate }}"
+      org.opencontainers.image.source: https://github.com/geneowak/local-deploy
+      org.opencontainers.image.licenses: Apache-2.0
+    annotations:
+      org.opencontainers.image.description: local-deploy with the Docker CLI, buildx and git, for CI jobs
+      org.opencontainers.image.source: https://github.com/geneowak/local-deploy
+      org.opencontainers.image.licenses: Apache-2.0
+
+docker_signs:
+  - cmd: cosign
+    args: [sign, "${artifact}", --yes]
+    output: true
+
+release:
+  prerelease: auto
+  footer: |
+    **Verify** the download: `sha256sum --ignore-missing -c checksums.txt`, and its signature with
+    `cosign verify-blob --bundle checksums.txt.sigstore.json --certificate-identity https://github.com/geneowak/local-deploy/.github/workflows/release.yml@refs/tags/{{ .Tag }} --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt`.
+
+    **Image**: `ghcr.io/geneowak/local-deploy:{{ .Tag }}`. **GitHub Action**: `uses: geneowak/local-deploy@{{ .Tag }}`.
+
+changelog:
+  use: github
+  sort: asc
+  groups:
+    - title: Features
+      regexp: '^.*?feat(\(.+\))??!?:.+$'
+      order: 0
+    - title: Fixes
+      regexp: '^.*?fix(\(.+\))??!?:.+$'
+      order: 1
+    - title: Documentation
+      regexp: '^.*?docs(\(.+\))??!?:.+$'
+      order: 2
+    - title: Other
+      order: 999
+  filters:
+    exclude:
+      - '^test(\(.+\))?:'
+      - '^chore(\(.+\))?:'

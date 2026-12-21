@@ -11,6 +11,11 @@ on:
   pull_request:
     paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Also install this published release through the Action, verifying its signature (such as v0.1.0)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -130,9 +135,30 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - run: CGO_ENABLED=0 go build -o local-deploy .
-      - run: docker build -f Dockerfile.release -t local-deploy:self-test .
+      # The build context GoReleaser makes: the binary under <os>/<arch>/.
+      - run: |
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/image/linux/amd64/local-deploy" .
+          docker buildx build --platform linux/amd64 --load -f Dockerfile.release -t local-deploy:self-test "$RUNNER_TEMP/image"
       - name: The image has local-deploy, the docker CLI with buildx, and git
         run: |
           docker run --rm local-deploy:self-test local-deploy version
           docker run --rm local-deploy:self-test sh -c 'docker --version && docker buildx version && git --version'
+
+  release:
+    name: Install a published release
+    if: inputs.release != ''
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      # Downloads the release, verifies checksums.txt's signature and the archive's checksum.
+      - uses: ./
+        with:
+          version: ${{ inputs.release }}
+          args: version
+      - name: local-deploy is on the PATH for later steps
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: local-deploy version | grep -F "local-deploy $RELEASE"

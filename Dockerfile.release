@@ -1,14 +1,16 @@
 # The local-deploy container image, ghcr.io/geneowak/local-deploy:<version>: the binary
 # with the docker CLI, buildx and git, for CI jobs such as GitLab's (templates/gitlab).
-# The release build puts a prebuilt local-deploy binary in the build context.
+# GoReleaser (.goreleaser.yaml) builds it with buildx from prebuilt binaries, which it
+# places in the build context as <os>/<arch>/local-deploy.
 FROM docker:29-cli
+ARG TARGETPLATFORM
 
 # git records the deployed commit. CI checkouts often belong to another user than the
 # job's, which git refuses without safe.directory.
 RUN apk add --no-cache git ca-certificates \
     && git config --system --add safe.directory '*'
 
-COPY local-deploy /usr/local/bin/local-deploy
+COPY $TARGETPLATFORM/local-deploy /usr/local/bin/local-deploy
 
 # No entrypoint: CI systems run their scripts through the image's shell, and
 # `docker run <image> local-deploy deploy` works as is.

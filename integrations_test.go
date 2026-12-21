@@ -35,7 +35,7 @@ func TestActionInputs(t *testing.T) {
 	if action.Runs.Using != "composite" {
 		t.Fatalf("runs.using = %q", action.Runs.Using)
 	}
-	for _, name := range []string{"version", "config", "args", "working-directory", "binary"} {
+	for _, name := range []string{"version", "config", "args", "working-directory", "verify-signature", "binary"} {
 		if _, ok := action.Inputs[name]; !ok {
 			t.Errorf("action.yml lacks the input %q", name)
 		}

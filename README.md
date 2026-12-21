@@ -112,17 +112,35 @@ has the details.
 
 ## Install
 
+Download a release for Linux or macOS (`amd64` or `arm64`) from the
+[releases page](https://github.com/geneowak/local-deploy/releases), and check it before running it:
+
 ```sh
-go install github.com/geneowak/local-deploy@latest
+v=0.1.0; os=$(uname -s | tr A-Z a-z); arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+base=https://github.com/geneowak/local-deploy/releases/download/v$v
+curl -fsSLO "$base/local-deploy_${v}_${os}_${arch}.tar.gz" -O "$base/checksums.txt"
+sha256sum --ignore-missing -c checksums.txt   # macOS: shasum -a 256 --ignore-missing -c checksums.txt
+tar -xzf "local-deploy_${v}_${os}_${arch}.tar.gz" local-deploy && sudo mv local-deploy /usr/local/bin/
 ```
 
-Or build from source:
+`checksums.txt` is signed without keys by the release workflow. With
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/), check that it came from this
+repository:
 
 ```sh
-git clone https://github.com/geneowak/local-deploy.git
-cd local-deploy
-go build -trimpath -ldflags="-s -w -X github.com/geneowak/local-deploy/internal/cli.version=v0.1.0" -o local-deploy .
-sudo mv local-deploy /usr/local/bin/
+curl -fsSLO "$base/checksums.txt.sigstore.json"
+cosign verify-blob --bundle checksums.txt.sigstore.json checksums.txt \
+  --certificate-identity "https://github.com/geneowak/local-deploy/.github/workflows/release.yml@refs/tags/v$v" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Or install with Go (1.27 or later; an older `go` fetches it), or build from source:
+
+```sh
+go install github.com/geneowak/local-deploy@latest
+
+git clone https://github.com/geneowak/local-deploy.git && cd local-deploy
+go build -trimpath -o local-deploy . && sudo mv local-deploy /usr/local/bin/
 ```
 
 Check it, and optionally enable shell completion:
