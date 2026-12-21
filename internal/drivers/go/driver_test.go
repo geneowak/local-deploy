@@ -72,7 +72,7 @@ ARG BUILD_TIME
 	if m, notes := d.OnEnvMerge(nil, nil); m != nil || notes != nil {
 		t.Fatalf("OnEnvMerge unexpected: %v, %v", m, notes)
 	}
-	if err := d.PrepareServer(nil, nil, nil, nil, nil); err != nil {
+	if err := d.PrepareServer(t.Context(), nil, nil, nil, nil); err != nil {
 		t.Fatalf("PrepareServer unexpected: %v", err)
 	}
 	if _, err := d.ExampleFS().Open(".env.deploy.example"); err != nil {

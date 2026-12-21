@@ -64,7 +64,7 @@ ARG VITE_CLIENT_SECRET_TOKEN
 	if m, n := d.OnEnvMerge(nil, nil); m != nil || n != nil {
 		t.Fatalf("unexpected OnEnvMerge: %v %v", m, n)
 	}
-	if err := d.PrepareServer(nil, nil, nil, nil, nil); err != nil {
+	if err := d.PrepareServer(t.Context(), nil, nil, nil, nil); err != nil {
 		t.Fatalf("unexpected PrepareServer: %v", err)
 	}
 	if _, err := d.ExampleFS().Open(".env.deploy.example"); err != nil {
