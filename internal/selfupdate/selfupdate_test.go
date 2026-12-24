@@ -22,8 +22,8 @@ import (
 )
 
 const (
-	oldCommit = "v0.0.0-20261221222628-f85f70d98d35"
-	newCommit = "v0.0.0-20261221224219-4ceab300be98"
+	oldCommit = "v0.0.0-20261221222628-10c44b6cca5d"
+	newCommit = "v0.0.0-20261221224219-b87381af9157"
 )
 
 func TestDetectBuild(t *testing.T) {
@@ -78,7 +78,7 @@ func TestNewer(t *testing.T) {
 func TestChanges(t *testing.T) {
 	u := &Updater{Build: Build{Version: oldCommit}, Repository: "R"}
 	for version, want := range map[string]string{
-		newCommit: "R/compare/f85f70d98d35...4ceab300be98",
+		newCommit: "R/compare/10c44b6cca5d...b87381af9157",
 		"v0.1.0":  "R/releases/tag/v0.1.0",
 	} {
 		if got := u.Changes(version); got != want {

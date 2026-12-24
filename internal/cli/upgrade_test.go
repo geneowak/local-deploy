@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	oldCommit = "v0.0.0-20261221222628-f85f70d98d35"
-	newCommit = "v0.0.0-20261221224219-4ceab300be98"
+	oldCommit = "v0.0.0-20261221222628-10c44b6cca5d"
+	newCommit = "v0.0.0-20261221224219-b87381af9157"
 )
 
 // updatable gives ta a binary of build b, installed with a fake go command that finds latest.
@@ -43,7 +43,7 @@ func updatable(t *testing.T, ta *testApp, b selfupdate.Build, latest string) {
 func TestUpdateNotice(t *testing.T) {
 	installed := selfupdate.Build{Version: oldCommit, Source: selfupdate.GoInstall}
 	const notice = "local-deploy has newer commits: " + newCommit + " (you have " + oldCommit + ").\n" +
-		"Run `local-deploy upgrade`. Changes: https://github.com/geneowak/local-deploy/compare/f85f70d98d35...4ceab300be98\n"
+		"Run `local-deploy upgrade`. Changes: https://github.com/geneowak/local-deploy/compare/10c44b6cca5d...b87381af9157\n"
 	for name, tc := range map[string]struct {
 		build  selfupdate.Build
 		latest string

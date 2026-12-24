@@ -2,7 +2,7 @@
 // with one. It never acts by itself: the cli decides when to check and what to say.
 //
 // Until the first release is tagged, and for anyone following main, versions are Go
-// pseudo-versions such as v0.0.0-20261221224219-4ceab300be98. They sort by commit time and
+// pseudo-versions such as v0.0.0-20261221224219-b87381af9157. They sort by commit time and
 // below the release that follows them, so one comparison serves commits and releases alike.
 package selfupdate
 
