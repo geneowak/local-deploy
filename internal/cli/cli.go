@@ -23,6 +23,7 @@ import (
 	"github.com/geneowak/local-deploy/internal/docker"
 	"github.com/geneowak/local-deploy/internal/drivers"
 	"github.com/geneowak/local-deploy/internal/proxy"
+	"github.com/geneowak/local-deploy/internal/selfupdate"
 	"github.com/geneowak/local-deploy/internal/ui"
 )
 
@@ -43,11 +44,13 @@ type App struct {
 	In io.Reader
 	// Terminal reports whether In is a terminal. Without one nothing prompts: a needed
 	// confirmation fails with a hint naming the flag, instead of reading EOF as "no".
-	Terminal  bool
-	Out       io.Writer // command output: status, logs, lists
-	Err       io.Writer // progress, prompts and warnings
-	Dir       string    // project directory; empty means the working directory
-	LookupEnv func(key string) (string, bool)
+	Terminal bool
+	Out      io.Writer // command output: status, logs, lists
+	Err      io.Writer // progress, prompts and warnings
+	// ErrTerminal reports whether Err is a terminal, where a person sees notices.
+	ErrTerminal bool
+	Dir         string // project directory; empty means the working directory
+	LookupEnv   func(key string) (string, bool)
 	// SSHConfigFile is the ssh client configuration read for DEPLOY_HOST, normally
 	// ~/.ssh/config; empty skips it.
 	SSHConfigFile string
@@ -60,6 +63,8 @@ type App struct {
 	// Exec runs a local program, gh or glab, with stdin and returns its output (stdout,
 	// and stderr too when it fails).
 	Exec func(ctx context.Context, name string, args []string, stdin []byte) ([]byte, error)
+	// Updates finds and installs new versions of this program; nil never checks.
+	Updates *selfupdate.Updater
 }
 
 // New returns an App using the process's streams, SSH, the local docker CLI and nginx.
@@ -74,12 +79,14 @@ func New() *App {
 		Terminal:      ui.IsTerminal(os.Stdin),
 		Out:           os.Stdout,
 		Err:           os.Stderr,
+		ErrTerminal:   ui.IsTerminal(os.Stderr),
 		LookupEnv:     os.LookupEnv,
 		Connect:       dialSSH,
 		Docker:        docker.CLI{},
 		Proxy:         func(h deploy.Host) proxy.Proxy { return proxy.NewNginx(h) },
 		Now:           time.Now,
 		Exec:          execProgram,
+		Updates:       selfupdate.New(version),
 	}
 }
 
@@ -157,6 +164,7 @@ func (inv *invocation) start(c *cobra.Command) error {
 		inv.con.SetGroups(ui.GitLabSections)
 	}
 	inv.prompt = ui.NewPrompter(inv.In, inv.Err, inv.Terminal && !inv.noTTY)
+	inv.checkForUpdate(c.Context())
 	return nil
 }
 

@@ -1,0 +1,23 @@
+Replace this program with the newest version, or with the one given: a release such as
+v0.1.0, also an older one, or main for the newest commit (needs Go).
+
+A binary from a release is replaced by a download checked against the release's checksums;
+one from `go install` is reinstalled with Go. Servers and CI workflows are not touched.
+
+Usage:
+  local-deploy upgrade [version] [flags]
+
+Aliases:
+  upgrade, update
+
+Flags:
+      --check   only say whether there is a newer version
+  -h, --help    help for upgrade
+
+Global Flags:
+  -c, --config string           env file to load instead of .env.deploy.<env>
+  -e, --env string              environment: loads .env.deploy.<env>
+      --lock-timeout duration   wait this long for another operation on the site to finish (10m in CI)
+      --no-tty                  never prompt; plain output (default in CI)
+  -o, --output string           text, or json: a result object on stdout when the command ends (default "text")
+  -v, --verbose                 stream docker build output

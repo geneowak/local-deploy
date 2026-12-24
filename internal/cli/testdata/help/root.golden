@@ -26,6 +26,7 @@ Server:
 
 Additional Commands:
   help        Help about any command
+  upgrade     Replace this program with the newest version
   version     Print the version
 
 Flags:

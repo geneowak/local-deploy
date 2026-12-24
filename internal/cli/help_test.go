@@ -14,7 +14,7 @@ var update = flag.Bool("update", false, "rewrite the golden files in testdata")
 // show up in review. Run `go test -update` after an intended change.
 func TestHelp_Golden(t *testing.T) {
 	commands := []string{"", "setup", "drivers", "check", "init", "deploy", "status", "rollback", "ssl", "logs", "destroy", "cleanup",
-		"ci", "ci setup", "ci rotate", "ci list", "ci revoke", "version"}
+		"ci", "ci setup", "ci rotate", "ci list", "ci revoke", "version", "upgrade"}
 	for _, cmd := range commands {
 		name := strings.ReplaceAll(cmd, " ", "-")
 		if name == "" {

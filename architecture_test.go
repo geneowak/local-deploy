@@ -15,7 +15,7 @@ const module = "github.com/geneowak/local-deploy/"
 // import. It keeps the low-level packages free of configuration, terminal and driver
 // knowledge, so each can be understood and tested alone (see docs/architecture.md).
 var layers = map[string][]string{
-	"cli":               {"ci", "compose", "config", "deploy", "docker", "driver", "drivers", "proxy", "remote", "setup", "ui"},
+	"cli":               {"ci", "compose", "config", "deploy", "docker", "driver", "drivers", "proxy", "remote", "selfupdate", "setup", "ui"},
 	"deploy":            {"ci", "compose", "config", "docker", "driver", "helper", "proxy", "ui"},
 	"setup":             {"config", "driver", "ui"},
 	"driver/drivertest": {"compose", "config", "docker", "driver", "proxy"},
@@ -32,6 +32,7 @@ var layers = map[string][]string{
 	"proxy":             {"helper"},
 	"remote":            {"helper"},
 	"helper":            {},
+	"selfupdate":        {},
 	"driver":            {}, // and the standard library only: drivers depend on nothing else
 }
 

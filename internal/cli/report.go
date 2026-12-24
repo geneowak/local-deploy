@@ -47,6 +47,7 @@ func (a *App) Main(ctx context.Context, args []string) int {
 	inv, err := a.execute(ctx, args)
 	code := exitCode(err)
 	inv.report(err, code, a.Now().Sub(start))
+	inv.noticeUpdate()
 	return code
 }
 

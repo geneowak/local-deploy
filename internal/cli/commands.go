@@ -66,7 +66,7 @@ Never commit these files: they hold server details and secrets.`,
 		c.GroupID = "server"
 		root.AddCommand(c)
 	}
-	root.AddCommand(inv.versionCmd())
+	root.AddCommand(inv.versionCmd(), inv.upgradeCmd())
 	return inv, root
 }
 
