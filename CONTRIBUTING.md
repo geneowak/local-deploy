@@ -1,6 +1,11 @@
 # Contributing
 
-Thank you for helping. Bug reports, fixes, docs and new drivers are all welcome. Everyone taking part
+> **Pull requests are turned off for now**, until the project is ready to review them. Bug reports,
+> feature requests and driver requests are welcome as
+> [issues](https://github.com/geneowak/local-deploy/issues/new/choose). The rest of this page is for
+> when pull requests open.
+
+Thank you for helping. Everyone taking part
 follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Before you start
