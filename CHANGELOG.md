@@ -16,7 +16,7 @@ The first release, v0.1.0.
   started in the idle slot, health-checked, and only then switched to in nginx. A failed
   release is undone and the live one keeps serving.
 - Commands: `drivers`, `setup`, `init`, `check`, `deploy`, `status`, `logs`, `rollback`, `ssl`,
-  `destroy`, `cleanup`, `version`, and the optional `ci setup`, `ci rotate`, `ci list` and
+  `destroy`, `cleanup`, `version`, `upgrade`, and the optional `ci setup`, `ci rotate`, `ci list` and
   `ci revoke`.
 - App drivers `laravel`, `spa`, `go` and `generic`, with scaffolds whose containers run as
   non-root users on port 8080, nginx templates, build-arg prefixes and rollback rules. Laravel
@@ -42,6 +42,8 @@ The first release, v0.1.0.
 - Releases for Linux and macOS on amd64 and arm64, with checksums, SBOMs, a keyless cosign
   signature, and build provenance attestations. The Action verifies the signature before it
   runs a download.
+- `local-deploy upgrade` replaces the binary with the newest version or a given one, and a notice says
+  when there is one (`LOCAL_DEPLOY_NO_UPDATE_CHECK=1` turns it off). Nothing installs by itself.
 - Supported servers: Ubuntu 22.04 and 24.04, Debian 12; tested end to end on each.
 
 [Unreleased]: https://github.com/geneowak/local-deploy/commits/main

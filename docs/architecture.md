@@ -25,6 +25,7 @@ and what a deploy does step by step.
 | `internal/helper` | `helper.sh`, the embedded shell script that performs every root action of a deploy (nginx files, `data/` paths, certificate info), with its argument validation. |
 | `internal/docker` | The local Docker CLI: daemon check, build, image export, and the build-context guard that keeps env files out of images. |
 | `internal/setup` | Writes a driver's scaffold into a project and adds the `.gitignore` rules for env files. |
+| `internal/selfupdate` | Finds newer versions of `local-deploy` and replaces the running binary: with `go install`, or with a release archive checked by `verify`. The cli decides when to check and prints the notice. |
 | `internal/ui` | The terminal: progress output, prompts, transfer progress, errors with hints. Everything goes to stderr, so stdout carries only command output (`status`, `logs`, the `--output json` result). In CI it folds steps into GitHub groups or GitLab sections. |
 
 ## Import rules
@@ -33,13 +34,13 @@ and what a deploy does step by step.
 
 ```text
 cli ─► deploy ─► {ci, compose, proxy, docker, driver, config, helper, ui}
-cli ─► {remote, setup}            (only cli connects; deploy sees a Host interface)
+cli ─► {remote, selfupdate, setup}  (only cli connects; deploy sees a Host interface)
 setup ─► {config, driver, ui}
 ci ─► config
 remote, proxy ─► helper           (the script and its action names)
 drivers/<x> ─► driver             (a driver imports nothing else from internal/)
 driver ─► standard library only
-helper, docker, compose, config, ui ─► no other internal package
+helper, docker, compose, config, selfupdate, ui ─► no other internal package
 ```
 
 Each rule keeps a package simple to read and test alone. `deploy` runs against fakes in its tests

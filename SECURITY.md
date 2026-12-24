@@ -59,6 +59,12 @@ deploy user. These are the guarantees and their limits.
 
 - Release archives come with `checksums.txt`, and the GitHub Action verifies the archive against it
   before running it. Signed checksums (cosign) and an SBOM are part of the release process.
+- `local-deploy upgrade` checks a release download against `checksums.txt`, but not the signature. That
+  catches a damaged download, not a tampered release. To verify the signature, install by hand as the
+  [README](README.md#install) shows.
+- Nothing is upgraded without `local-deploy upgrade`. To show a notice, `local-deploy` asks GitHub for
+  the newest version at most once a day; the request names no host, project or installed version.
+  `LOCAL_DEPLOY_NO_UPDATE_CHECK=1` turns it off.
 
 ## Hardening checklist
 

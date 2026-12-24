@@ -151,6 +151,26 @@ local-deploy version
 local-deploy completion zsh > "${fpath[1]}/_local-deploy"   # or bash, fish, powershell
 ```
 
+### Upgrading
+
+When a newer version exists, commands end with a notice. Nothing is installed until you ask:
+
+```sh
+local-deploy upgrade            # the newest version
+local-deploy upgrade --check    # only say whether there is one
+local-deploy upgrade v0.1.0     # this version, also an older one
+local-deploy upgrade main       # the newest commit, built with Go
+```
+
+`upgrade` replaces the binary you ran: with a release download checked against its `checksums.txt`, or
+with `go install` if that is how it was installed. The new binary must run before it takes the old
+one's place. A binary built with `go build` in a working copy is left alone. A development version, installed with
+Go from a commit, moves to the newest commit, and to releases once a newer one is out.
+
+`local-deploy` asks GitHub for the newest version at most once a day, in the background, so no command
+waits for it. It never does in CI, without a terminal, or with `--no-tty` or `--output json`; set
+`LOCAL_DEPLOY_NO_UPDATE_CHECK=1` to turn it off everywhere. CI keeps the version its workflow pins.
+
 ## Quickstart
 
 Run `local-deploy` from your app's root directory.
@@ -226,6 +246,7 @@ local-deploy <command> [-e <env>] [flags]
 | `ci setup --provider github\|gitlab` | Optional, for [deploys from CI](#deploying-from-ci): create a deploy key that can only reach this site, and print the secrets a pipeline needs. `--apply` stores them with `gh` or `glab`; `--write-workflow` writes the workflow file. |
 | `ci rotate`, `ci list`, `ci revoke <date>\|--all` | Replace, show or remove the site's CI deploy keys. |
 | `version` | Print the version. |
+| `upgrade [version]` | Replace `local-deploy` with the newest version, or the one given; `--check` only looks. See [Upgrading](#upgrading). |
 
 Global flags:
 
