@@ -14,7 +14,10 @@ The first release, v0.1.0.
 - Zero-downtime blue/green deploys of a Docker Compose app to one server over SSH: the image is
   built locally, shipped (`docker save` stream, or a resumable file with `DEPLOY_TRANSFER_MODE=file`),
   started in the idle slot, health-checked, and only then switched to in nginx. A failed
-  release is undone and the live one keeps serving.
+  release is undone and the live one keeps serving. A deploy that is cut off is repaired by the
+  next one.
+- Databases and other backing services are never replaced by a deploy unless it is asked to with
+  `--recreate-backing`. Workers move to each release, with time to finish their jobs.
 - Commands: `drivers`, `setup`, `init`, `check`, `deploy`, `status`, `logs`, `rollback`, `ssl`,
   `destroy`, `cleanup`, `version`, `upgrade`, and the optional `ci setup`, `ci rotate`, `ci list` and
   `ci revoke`.
@@ -24,6 +27,7 @@ The first release, v0.1.0.
 - Settings in `.env.deploy.<env>` files (`DEPLOY_*`), refused when git tracks them or the
   image build could include them. The app's runtime env goes to the server's `shared/.env`
   (mode 0600), merged over what was there; `DEPLOY_ENV_UNSET` removes keys.
+- The site's nginx files are written from the templates on every deploy.
 - Several sites on one server, each with its own directory, loopback ports and lock. A
   catch-all server block answers names that no site serves.
 - Let's Encrypt certificates through Certbot's webroot, renewed automatically.
