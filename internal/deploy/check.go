@@ -72,8 +72,6 @@ func validateProject(ctx context.Context, con *ui.Console, s Site, allowPublicPo
 	return p, nil
 }
 
-// buildPlatform returns the platform to build for: the host's, which DEPLOY_PLATFORM must
-// match unless it is "auto".
 // emulationWarning explains that building for platform on a daemon of another
 // architecture is slow.
 func emulationWarning(daemon, platform string) string {
@@ -81,6 +79,8 @@ func emulationWarning(daemon, platform string) string {
 		"Build on a %s machine, or in CI on a native runner such as GitHub's ubuntu-24.04-arm for arm64.", platform, daemon, platform)
 }
 
+// buildPlatform returns the platform to build for: the host's, which DEPLOY_PLATFORM must
+// match unless it is "auto".
 func buildPlatform(ctx context.Context, h Host, configured string) (string, error) {
 	if err := config.ValidatePlatform(configured); err != nil {
 		return "", err
