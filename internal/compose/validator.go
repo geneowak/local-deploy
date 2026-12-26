@@ -55,6 +55,7 @@ func ValidateFile(ctx context.Context, composePath string, opts ValidationOption
 //   - Rejects non-loopback (127.0.0.1 or ::1) host port bindings on non-`app` services unless AllowPublicPorts is true.
 //   - Classifies non-`app` services into BackingServices vs. SidecarServices (services using image: ${APP_IMAGE}).
 //   - Extracts host bind-mount paths and rejects `..` directory traversal on relative paths.
+//   - Warns about project files that services use on the server, where only the image goes.
 func ValidateBytes(ctx context.Context, data []byte, opts ValidationOptions) (Inspection, error) {
 	var rawDoc map[string]any
 	if err := yaml.Unmarshal(data, &rawDoc); err != nil {
@@ -181,6 +182,16 @@ func ValidateBytes(ctx context.Context, data []byte, opts ValidationOptions) (In
 				seenBind[src] = true
 				bindPaths = append(bindPaths, src)
 			}
+			if inProject(src) {
+				warnings = append(warnings, fmt.Sprintf("service %q mounts %s, which is not sent to the server, where Docker creates an empty directory instead: "+
+					"keep data under ./data, and put files into an image", name, src))
+			}
+		}
+		for _, f := range svc.EnvFiles {
+			if inProject(f.Path) {
+				warnings = append(warnings, fmt.Sprintf("service %q loads env_file %s, which is not sent to the server: "+
+					"put the variables in .env.deploy.<env>, which every app container gets", name, f.Path))
+			}
 		}
 	}
 
@@ -227,6 +238,14 @@ func validateBindSource(serviceName, src string) error {
 		)
 	}
 	return nil
+}
+
+// inProject reports whether a path in the compose file means a file of the project, rather
+// than the site's data/ or shared/ directory or an absolute path on the server.
+func inProject(p string) bool {
+	p = path.Clean(p)
+	first, _, _ := strings.Cut(p, "/")
+	return !path.IsAbs(p) && first != "data" && first != "shared" && first != "~"
 }
 
 func isAppImageReference(img string) bool {

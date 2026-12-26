@@ -42,6 +42,9 @@ type TransformResult struct {
 //   - Backing services kept in the default profile with `restart: unless-stopped`
 //   - Sidecars (`image: ${APP_IMAGE}`) placed in profile "sidecars" with `./shared/.env`
 //     and any `depends_on: app` removed since `app` runs in isolated blue/green profiles.
+//
+// The app and the sidecars get StopGracePeriod unless they set stop_grace_period, so that
+// a queue worker can finish its job; Docker's default is 10 seconds.
 func Transform(ctx context.Context, userComposeYAML []byte, opts TransformOptions) (TransformResult, error) {
 	if opts.BluePort < 1024 || opts.GreenPort < 1024 || opts.BluePort == opts.GreenPort {
 		return TransformResult{}, fmt.Errorf(
@@ -107,6 +110,7 @@ func Transform(ctx context.Context, userComposeYAML []byte, opts TransformOption
 			svc["image"] = "${APP_IMAGE}"
 			svc["profiles"] = []string{"sidecars"}
 			svc["env_file"] = prependUniqueEnvFile(svc["env_file"], envFile)
+			ensureStopGracePeriod(svc, opts.StopGracePeriod)
 		}
 
 		outServices[name] = svc
@@ -145,12 +149,15 @@ func buildSlotService(
 	svc["ports"] = []string{fmt.Sprintf("127.0.0.1:%d:%d", hostPort, containerPort)}
 	svc["env_file"] = prependUniqueEnvFile(svc["env_file"], envFile)
 	ensureDefaultRestart(svc)
-
-	if _, hasGrace := svc["stop_grace_period"]; !hasGrace && stopGrace > 0 {
-		svc["stop_grace_period"] = stopGrace.String()
-	}
+	ensureStopGracePeriod(svc, stopGrace)
 
 	return svc
+}
+
+func ensureStopGracePeriod(svc map[string]any, grace time.Duration) {
+	if _, ok := svc["stop_grace_period"]; !ok && grace > 0 {
+		svc["stop_grace_period"] = grace.String()
+	}
 }
 
 func ensureDefaultRestart(svc map[string]any) {
@@ -159,24 +166,17 @@ func ensureDefaultRestart(svc map[string]any) {
 	}
 }
 
-func prependUniqueEnvFile(existing any, required string) []string {
-	out := []string{required}
-	switch v := existing.(type) {
-	case string:
-		if v != "" && v != required {
-			out = append(out, v)
-		}
-	case []any:
-		for _, item := range v {
-			if s, ok := item.(string); ok && s != "" && s != required {
-				out = append(out, s)
-			}
-		}
-	case []string:
-		for _, s := range v {
-			if s != "" && s != required {
-				out = append(out, s)
-			}
+// prependUniqueEnvFile returns the env_file list with required first. Existing entries, in
+// the short or the long form (path, required, format), follow in their order.
+func prependUniqueEnvFile(existing any, required string) []any {
+	out := []any{required}
+	entries, ok := existing.([]any)
+	if !ok {
+		entries = []any{existing}
+	}
+	for _, e := range entries {
+		if e != nil && e != "" && e != required {
+			out = append(out, e)
 		}
 	}
 	return out

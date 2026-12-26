@@ -1,6 +1,7 @@
 package compose_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/compose-spec/compose-go/v2/loader"
 	"github.com/compose-spec/compose-go/v2/types"
+	"gopkg.in/yaml.v3"
 
 	"github.com/geneowak/local-deploy/internal/compose"
 )
@@ -415,5 +417,74 @@ func TestValidateFile(t *testing.T) {
 	}
 	if _, err := compose.ValidateFile(t.Context(), path+".missing", compose.ValidationOptions{}); err == nil {
 		t.Fatal("ValidateFile on a missing file succeeded")
+	}
+}
+
+func TestTransform_KeepsEnvFilesAndStopGracePeriods(t *testing.T) {
+	const file = `
+services:
+  app:
+    build: .
+    env_file:
+      - path: ./shared/extra.env
+        required: false
+  queue:
+    image: ${APP_IMAGE}
+  reports:
+    image: ${APP_IMAGE}
+    stop_grace_period: 5m
+  db:
+    image: postgres:16-alpine
+`
+	res, err := compose.Transform(t.Context(), []byte(file), compose.TransformOptions{
+		ProjectName: "example_com", BluePort: 8080, GreenPort: 8081, ContainerPort: 8080, StopGracePeriod: 65 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Services map[string]struct {
+			EnvFile         []any  `yaml:"env_file"`
+			StopGracePeriod string `yaml:"stop_grace_period"`
+		}
+	}
+	if err := yaml.Unmarshal(res.YAML, &doc); err != nil {
+		t.Fatal(err)
+	}
+	// A worker needs as long as the app to finish what it is doing; a database keeps its own.
+	for name, want := range map[string]string{"app-blue": "1m5s", "queue": "1m5s", "reports": "5m", "db": ""} {
+		if got := doc.Services[name].StopGracePeriod; got != want {
+			t.Errorf("%s: stop_grace_period %q, want %q", name, got, want)
+		}
+	}
+	if got := fmt.Sprint(doc.Services["app-blue"].EnvFile); got != "[./shared/.env map[path:./shared/extra.env required:false]]" {
+		t.Errorf("app-blue: env_file %s", got)
+	}
+}
+
+// Only the image and the compose file reach the server, so other project files are missing there.
+func TestValidate_WarnsAboutFilesThatStayBehind(t *testing.T) {
+	const file = `
+services:
+  app:
+    build: .
+    env_file: .env
+    volumes:
+      - ./data/uploads:/app/uploads
+      - /srv/shared:/shared
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - ./docker/redis.conf:/etc/redis.conf
+      - redis_data:/data
+volumes:
+  redis_data:
+`
+	insp, err := compose.ValidateBytes(t.Context(), []byte(file), compose.ValidationOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(insp.Warnings) != 2 || !strings.Contains(insp.Warnings[0], `"app" loads env_file .env,`) || !strings.Contains(insp.Warnings[1], `"redis" mounts ./docker/redis.conf,`) {
+		t.Fatalf("warnings %q", insp.Warnings)
 	}
 }
