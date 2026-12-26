@@ -137,6 +137,9 @@ func (r *StatusReport) Text() string {
 	fmt.Fprintf(&b, "Previous:    %s (%s)\n", dash(string(st.PreviousSlot)), dash(st.PreviousImage))
 	fmt.Fprintf(&b, "Ports:       blue=%d (healthy=%v), green=%d (healthy=%v)\n", r.Blue.Port, r.Blue.Healthy, r.Green.Port, r.Green.Healthy)
 	fmt.Fprintf(&b, "nginx:       running=%v, site=%v\n", r.Proxy.ServiceActive, r.Proxy.SiteConfigured)
+	if up := r.Proxy.UpstreamPort; up != 0 && st.Status == StatusActive && up != st.ActivePort() {
+		fmt.Fprintf(&b, "Warning:     nginx sends traffic to port %d, not to the active slot; the next deploy repairs this\n", up)
+	}
 	fmt.Fprintf(&b, "HTTPS:       %s\n", tls)
 	fmt.Fprintf(&b, "Privileges:  %s\n", r.Privilege)
 	fmt.Fprintf(&b, "Images kept: %d", len(r.Images))
