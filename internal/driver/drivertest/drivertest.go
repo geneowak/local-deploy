@@ -5,9 +5,9 @@
 //
 // Run checks the driver's data (name, defaults, rollback policy, paths), renders its nginx
 // templates in every supported variant, and validates its scaffold: the Dockerfile runs as
-// a non-root user and declares an ARG for every build-time key in the example env file, the
-// .dockerignore keeps env files out of the build context, the compose file passes
-// local-deploy's validator, and the example env file loads cleanly.
+// a non-root user, can run other commands and declares an ARG for every build-time key in
+// the example env file, the .dockerignore keeps env files out of the build context, the
+// compose file passes local-deploy's validator, and the example env file loads cleanly.
 package drivertest
 
 import (
@@ -32,6 +32,7 @@ var ScaffoldFiles = []string{"Dockerfile", ".dockerignore", "docker-compose.depl
 
 var (
 	nameRegex     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	entrypoint    = regexp.MustCompile(`(?mi)^\s*ENTRYPOINT\b`)
 	bodySizeRegex = regexp.MustCompile(`^[1-9][0-9]*[kKmMgG]?$`)
 )
 
@@ -170,6 +171,9 @@ func checkScaffold(t testing.TB, d *driver.Driver) {
 	if err := nonRootUser(dockerfile, d.Defaults); err != nil {
 		t.Errorf("Dockerfile: %v", err)
 	}
+	if entrypoint.MatchString(dockerfile) && !runsArguments(t, d.Scaffold) {
+		t.Error("Dockerfile: DEPLOY_RELEASE_CMD and sidecars pass their own command, so use CMD, or an ENTRYPOINT script with exec \"$@\"")
+	}
 
 	checkDockerignore(t, d.Scaffold)
 
@@ -203,6 +207,23 @@ func checkScaffold(t testing.TB, d *driver.Driver) {
 	}); err != nil {
 		t.Errorf("docker-compose.deploy.yml: %v", err)
 	}
+}
+
+// runsArguments reports whether the scaffold has an entrypoint script that runs its arguments.
+func runsArguments(t testing.TB, scaffold fs.FS) bool {
+	found := false
+	err := fs.WalkDir(scaffold, ".", func(name string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(scaffold, name)
+		found = found || strings.Contains(string(data), `exec "$@"`)
+		return err
+	})
+	if err != nil {
+		t.Errorf("read the scaffold: %v", err)
+	}
+	return found
 }
 
 // checkDockerignore scaffolds a project with env files and checks that docker build would

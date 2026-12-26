@@ -124,7 +124,9 @@ explain choices in comments.
 
 - **`Dockerfile`**: builds the production image. The final stage needs a numeric non-root
   `USER` matching `ContainerUID:ContainerGID`, must listen on `ContainerPort` on all interfaces,
-  and must answer `HealthPath` with 200 once ready.
+  and must answer `HealthPath` with 200 once ready. Start the app with `CMD`, or with an `ENTRYPOINT`
+  script that runs its arguments (`exec "$@"`): the release command and sidecars pass their own command.
+  With a plain `ENTRYPOINT ["/app/server"]`, the release command would start the server and never end.
 - **`.dockerignore`**: must exclude `.env`, `.env.*` and `.env.deploy*`. Otherwise `COPY . .` puts
   server credentials into the image. `local-deploy` refuses to build when it would.
 - **`docker-compose.deploy.yml`**: the `app` service (built from the Dockerfile), plus any

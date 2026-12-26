@@ -350,7 +350,7 @@ Keep one gitignored file per environment in the project root:
 | `DEPLOY_HEALTH_TIMEOUT` | `60` | Seconds to wait for a healthy response |
 | `DEPLOY_HEALTH_INTERVAL` | `2` | Seconds between health checks |
 | `DEPLOY_HEALTH_INITIAL_DELAY` | `3` | Seconds to wait before the first health check |
-| `DEPLOY_RELEASE_CMD` | driver | Command run once per release in a one-off container of the new image, after backing services start and before the new slot does, such as database migrations; `none` disables the driver's default |
+| `DEPLOY_RELEASE_CMD` | driver | Command run once per release in a one-off container of the new image, after backing services start and before the new slot does, such as database migrations. The image's entrypoint, if any, must run its arguments; `none` disables the driver's default |
 | `DEPLOY_POST_START_CMD` | — | Command run in the new `app` container after it is healthy, before traffic switches |
 | `DEPLOY_KEEP_RELEASES` | `3` | Number of app images kept on the server |
 | `DEPLOY_DISABLE_ROLLBACK` | driver | `true` blocks `rollback`; `false` allows it where the driver permits |
@@ -363,7 +363,8 @@ Keep one gitignored file per environment in the project root:
 ### How the env file is read and merged
 
 - **Isolated parsing.** `${VAR}` only expands keys defined earlier in the same file, never your shell's
-  environment. Single quotes keep `$` literal (`'$2y$10$…'`), and `#` inside quotes is not a comment.
+  environment. A `$` that refers to any other name is an error, because it would cut the value short.
+  Single quotes keep `$` literal (`'$2y$10$…'`), and `#` inside quotes is not a comment.
 - **Non-destructive merge.** `deploy` adds new keys, updates changed ones and **keeps keys that exist
   only on the server**, so secrets managed there are never wiped. Output lists key names, never values.
   `shared/.env` is written atomically with mode 0600.
@@ -435,14 +436,26 @@ Laravel specifics:
 
 - `APP_KEY` and `APP_URL` are required, in the env file or already on the server. When `APP_KEY` changes, the old key is added to
   `APP_PREVIOUS_KEYS` so existing sessions and encrypted data stay readable.
+- **Trust the proxy.** nginx on the server ends HTTPS and passes requests on, so Laravel must trust it to
+  know the visitor's address and that the page is served over HTTPS. Without this line in
+  `bootstrap/app.php`, links and assets use `http://`, which browsers block, and all visitors share one
+  rate limit. Nothing but nginx can reach the container, so trusting every proxy is safe:
+
+  ```php
+  ->withMiddleware(function (Middleware $middleware) {
+      $middleware->trustProxies(at: '*');
+  })
+  ```
 - `storage/` is bind-mounted from the server's `data/storage`, including the SQLite database at
   `storage/database/database.sqlite`, so data survives releases. The directories are created with the
-  container user as owner before the app starts.
+  container user as owner before the app starts. Compiled views stay in the container, so that a new
+  release does not replace those of the live one.
 - Migrations run once per release as the release command, in a one-off container of the new image,
   before the new web container starts. A failed migration stops the deploy with the live release
   serving. Migrations must keep working with the live release (add columns first, drop them a
   release later), because a later failure does not undo them. Set `DEPLOY_RELEASE_CMD=none` to
   run them yourself.
+- For uploads above 50 MB, raise both `DEPLOY_CLIENT_MAX_BODY_SIZE` and the limits in `docker/php.ini`.
 - The scaffold's `start-container` caches config and enables SQLite WAL mode. Sidecars given a command
   (`queue:work`, `schedule:work`) only run that command.
 

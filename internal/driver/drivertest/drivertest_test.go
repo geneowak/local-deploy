@@ -93,6 +93,9 @@ func TestChecks_ReportBrokenDrivers(t *testing.T) {
 		{"root final stage", func(d *driver.Driver) { setFile(d, "Dockerfile", "FROM alpine\nUSER 1000\nFROM alpine\n") }, checkScaffold, "no USER"},
 		{"user mismatch", func(d *driver.Driver) { setFile(d, "Dockerfile", "FROM alpine\nARG VITE_TITLE\nUSER app\n") }, checkScaffold, "ContainerUID"},
 		{"gid mismatch", func(d *driver.Driver) { setFile(d, "Dockerfile", "FROM alpine\nARG VITE_TITLE\nUSER 1000:5\n") }, checkScaffold, "ContainerGID"},
+		{"entrypoint ignores commands", func(d *driver.Driver) {
+			setFile(d, "Dockerfile", "FROM alpine\nARG VITE_TITLE\nUSER 1000:1000\nENTRYPOINT [\"/app\"]\n")
+		}, checkScaffold, "DEPLOY_RELEASE_CMD"},
 		{"missing ARG", func(d *driver.Driver) { setFile(d, "Dockerfile", "FROM alpine\nUSER 1000\n") }, checkScaffold, "VITE_TITLE"},
 		{"env files in build context", func(d *driver.Driver) { setFile(d, ".dockerignore", "node_modules\n.env.deploy.example\n") }, checkScaffold, ".env.deploy.production"},
 		{"wrong DEPLOY_APP", func(d *driver.Driver) { d.Name = "other" }, checkScaffold, "DEPLOY_APP"},

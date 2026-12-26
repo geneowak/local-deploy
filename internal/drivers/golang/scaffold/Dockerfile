@@ -33,4 +33,5 @@ COPY --chown=65532:65532 --from=builder /out/server /app/server
 USER 65532:65532
 EXPOSE 8080
 
-ENTRYPOINT ["/app/server"]
+# CMD, not ENTRYPOINT, so that DEPLOY_RELEASE_CMD and sidecars can run other commands.
+CMD ["/app/server"]
