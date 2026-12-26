@@ -296,12 +296,12 @@ func (r *release) startBacking(ctx context.Context) error {
 	if len(services) == 0 {
 		return nil
 	}
-	args := []string{"up", "-d", "--no-recreate"}
+	args := []string{"up", "-d", "--quiet-pull"} // the progress of a pull would bury an error
 	if r.opts.RecreateBacking {
 		r.d.Console.Stepf("Starting backing services, recreating changed ones: %s", strings.Join(services, ", "))
-		args = []string{"up", "-d"}
 	} else {
 		r.d.Console.Stepf("Starting backing services that are not running: %s", strings.Join(services, ", "))
+		args = append(args, "--no-recreate")
 	}
 	if _, err := r.d.Host.Run(ctx, releaseCompose(r.s.dir(), "").String(append(args, services...)...)); err != nil {
 		return fmt.Errorf("start backing services: %w", err)
