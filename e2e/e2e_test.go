@@ -1,8 +1,10 @@
 //go:build e2e
 
-// Package e2e runs the local-deploy binary against a real host: init, deploys, a failed
-// release command, a deploy killed midway, rollback, deploys from CI with a restricted key,
-// destroy, cleanup and both privilege modes, checking what nginx serves after each step.
+// Package e2e runs the local-deploy binary against a real host: init, deploys under load, a
+// failed release command, deploys cut off midway, rollback, deploys from CI with a
+// restricted key, certificates from a test CA, a second site, a restart of the host's
+// services, destroy, cleanup and both privilege modes, checking what nginx serves after
+// each step.
 //
 // By default the host is a container booting systemd (see testdata/host), which needs a
 // Docker that can run privileged containers (Docker Desktop, OrbStack, Colima or Linux):
@@ -13,7 +15,7 @@
 // debian:12). To use an existing host instead, such as a CI runner or a throwaway VPS,
 // set E2E_HOST, E2E_PORT, E2E_USER, E2E_KEY_FILE, E2E_KNOWN_HOSTS_FILE and
 // E2E_SUDO_PASSWORD. The host must allow that user to run Docker containers and
-// nginx; init installs what is missing. Certbot and UFW are not exercised.
+// nginx; init installs what is missing. UFW is only enabled in containers.
 package e2e_test
 
 import (
@@ -22,6 +24,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -44,6 +47,7 @@ import (
 const (
 	domain       = "app.e2e.test"
 	site         = "app_e2e_test"
+	secondDomain = "two.e2e.test"
 	deployPath   = "/opt/deployments"
 	sudoPassword = "e2e-sudo-password" // set in testdata/host/Dockerfile
 )
@@ -52,13 +56,15 @@ const (
 type target struct {
 	host, user, keyFile, knownHostsFile, sudoPassword string
 	port                                              int
+	container                                         bool // started by the test, not E2E_HOST
 }
 
 func TestE2E(t *testing.T) {
 	tg := hostUnderTest(t)
 	bin := buildBinary(t)
-	p := newProject(t, tg, bin)
-	check := hostCheck{tg}
+	p := newProject(t, tg, bin, domain)
+	check := hostCheck{tg, domain}
+	second, checkSecond := newProject(t, tg, bin, secondDomain), hostCheck{tg, secondDomain}
 	var secrets map[string]string // from the last ci setup or rotate
 
 	steps := []struct {
@@ -66,9 +72,15 @@ func TestE2E(t *testing.T) {
 		run  func(t *testing.T)
 	}{
 		{"init installs the host and the helper", func(t *testing.T) {
+			// Behind Docker's port mapping, sshd listens on another port than DEPLOY_PORT, so
+			// every later step proves that the firewall let us in.
+			p.set("DEPLOY_UFW", strconv.FormatBool(tg.container))
 			p.mustRun(t, withSudo, "init", "--force")
 			if st := p.status(t); !st.Initialized || st.Privilege != "helper" {
 				t.Fatalf("status after init: %+v", st)
+			}
+			if out := check.sudo(t, "ufw status"); tg.container && !strings.Contains(out, "Status: active") {
+				t.Fatalf("ufw status: %s", out)
 			}
 		}},
 		{"deploy v1 needs no sudo password", func(t *testing.T) {
@@ -84,6 +96,29 @@ func TestE2E(t *testing.T) {
 			if st.State.ActiveSlot != "green" || !strings.HasSuffix(check.run(t, "docker inspect --format '{{.Config.Image}}' "+site+"-worker-1"), st.State.ActiveImage+"\n") {
 				t.Fatalf("after deploy 2: %+v", st.State)
 			}
+		}},
+		{"a deploy under load drops no request and leaves the database alone", func(t *testing.T) {
+			database := check.containerID(t, "db")
+			if check.containerID(t, "reports") == "" {
+				t.Fatal("the reports sidecar does not run")
+			}
+			p.compose = strings.ReplaceAll(p.compose, "GENERATION: 1", "GENERATION: 2")
+			p.compose, _, _ = strings.Cut(p.compose, "  reports:")
+			p.set("APP_VERSION", "v2-load")
+			check.underLoad(t, func() { p.mustRun(t, nil, "deploy", "--force") })
+			check.serves(t, "v2-load")
+			if id := check.containerID(t, "db"); id != database {
+				t.Fatalf("the deploy replaced the database container %s with %s", database, id)
+			}
+			if id := check.containerID(t, "reports"); id != "" {
+				t.Fatalf("the sidecar that left the compose file still runs: %s", id)
+			}
+			p.mustRun(t, nil, "deploy", "--force", "--recreate-backing")
+			if id := check.containerID(t, "db"); id == database || id == "" {
+				t.Fatalf("--recreate-backing left the database container as it was: %q", id)
+			}
+			p.set("APP_VERSION", "v2")
+			p.mustRun(t, nil, "deploy", "--force")
 		}},
 		{"a failing release command changes nothing", func(t *testing.T) {
 			p.set("APP_VERSION", "v3")
@@ -113,6 +148,36 @@ func TestE2E(t *testing.T) {
 			p.mustRun(t, nil, "deploy", "--force") // the lock died with the killed process
 			check.serves(t, "v4")
 			check.noStagedFiles(t)
+		}},
+		{"a deploy cut off after moving traffic is repaired without downtime", func(t *testing.T) {
+			// What a deploy killed before it saved state.json leaves behind: the new slot
+			// runs and serves, but state.json names the old one.
+			st := p.status(t).State
+			idle, port := "green", st.GreenPort
+			if st.ActiveSlot == "green" {
+				idle, port = "blue", st.BluePort
+			}
+			check.run(t, "docker start "+site+"-app-"+idle+"-1")
+			check.await(t, func(string, int) bool {
+				_, err := check.exec(t, fmt.Sprintf("curl -sf http://127.0.0.1:%d/", port))
+				return err == nil
+			}, "the idle slot to start")
+			upstream := fmt.Sprintf("upstream %s-backend {\n    server 127.0.0.1:%d;\n}\n", site, port)
+			check.run(t, fmt.Sprintf("echo upstream %s | sudo -n /usr/local/libexec/local-deploy/helper nginx-apply %s %s",
+				base64.StdEncoding.EncodeToString([]byte(upstream)), deployPath, site))
+			check.serves(t, "v3") // the release before the live one
+
+			p.set("APP_VERSION", "v4-repaired")
+			check.underLoad(t, func() {
+				if out := p.mustRun(t, nil, "deploy", "--force"); !strings.Contains(out, "an earlier command was cut off") {
+					t.Error("the deploy did not notice")
+				}
+			})
+			check.serves(t, "v4-repaired")
+			p.set("APP_VERSION", "v3")
+			p.mustRun(t, nil, "deploy", "--force")
+			p.set("APP_VERSION", "v4")
+			p.mustRun(t, nil, "deploy", "--force")
 		}},
 		{"rollback serves the previous release", func(t *testing.T) {
 			p.mustRun(t, nil, "rollback", "--force")
@@ -177,6 +242,53 @@ func TestE2E(t *testing.T) {
 				t.Fatalf("status with a revoked key = %v\n%s", err, out)
 			}
 		}},
+		{"a certificate follows the site's aliases and renews", func(t *testing.T) {
+			defer check.startCA(t, domain, "www."+domain)()
+			p.mustRun(t, nil, "deploy", "--force")
+			p.mustRun(t, withSudo, "ssl", "--force")
+			check.certifies(t, domain)
+
+			p.set("DEPLOY_DOMAIN_ALIASES", "www."+domain)
+			if out := p.mustRun(t, nil, "deploy", "--force"); !strings.Contains(out, "run `local-deploy ssl`") {
+				t.Fatal("the deploy does not say that the certificate lacks the new alias")
+			}
+			p.mustRun(t, withSudo, "ssl", "--force")
+			check.certifies(t, domain, "www."+domain)
+
+			p.set("DEPLOY_DOMAIN_ALIASES", "")
+			p.mustRun(t, withSudo, "deploy", "--force", "--setup-ssl")
+			check.certifies(t, domain)
+
+			before := check.servedCert(t).SerialNumber
+			check.sudo(t, "certbot renew --force-renewal --no-random-sleep-on-renew")
+			check.await(t, func(string, int) bool { return check.servedCert(t).SerialNumber.Cmp(before) != 0 }, "nginx to serve the renewed certificate")
+			p.set("APP_VERSION", "v4-tls")
+			check.underLoad(t, func() { p.mustRun(t, nil, "deploy", "--force") })
+			check.serves(t, "v4-tls")
+		}},
+		{"a second site gets its own ports and leaves the first alone", func(t *testing.T) {
+			second.set("APP_VERSION", "second")
+			check.underLoad(t, func() {
+				second.mustRun(t, withSudo, "init", "--force")
+				second.mustRun(t, nil, "deploy", "--force")
+			})
+			checkSecond.serves(t, "second")
+			check.serves(t, "v4-tls")
+			if a, b := p.status(t).State, second.status(t).State; a.BluePort == b.BluePort || a.GreenPort == b.GreenPort {
+				t.Fatalf("the sites share ports: %+v and %+v", a, b)
+			}
+		}},
+		{"both sites come back when Docker and nginx restart", func(t *testing.T) {
+			check.sudo(t, "systemctl restart docker nginx")
+			check.serves(t, "v4-tls")
+			checkSecond.serves(t, "second")
+		}},
+		{"destroying one site keeps the other", func(t *testing.T) {
+			second.mustRun(t, nil, "destroy", "--force")
+			second.mustRun(t, withSudo, "cleanup", "--force")
+			checkSecond.refused(t)
+			check.serves(t, "v4-tls")
+		}},
 		{"destroy takes the site offline and deploy brings it back", func(t *testing.T) {
 			p.mustRun(t, nil, "destroy", "--force")
 			check.refused(t)
@@ -202,6 +314,12 @@ func TestE2E(t *testing.T) {
 			p.mustRun(t, withSudo, "cleanup", "--force")
 			if out := check.run(t, "test -e "+deployPath+"/"+site+" && echo present || echo gone"); out != "gone\n" {
 				t.Fatalf("site directory after cleanup: %s", out)
+			}
+			if out := check.sudo(t, "ls /etc/letsencrypt/live"); strings.Contains(out, domain) {
+				t.Fatalf("certificates after cleanup: %s", out)
+			}
+			if out := check.run(t, "docker volume ls -q --filter label=com.docker.compose.project="+site); out != "" {
+				t.Fatalf("volumes after cleanup: %s", out)
 			}
 			check.refused(t)
 		}},
@@ -288,7 +406,7 @@ func startContainer(t *testing.T, base string) target {
 	}
 	knownHosts := filepath.Join(dir, "known_hosts")
 	writeFile(t, knownHosts, fmt.Sprintf("[127.0.0.1]:%d %s\n", port, hostKey), 0o600)
-	return target{host: "127.0.0.1", port: port, user: "deploy", keyFile: keyFile, knownHostsFile: knownHosts, sudoPassword: sudoPassword}
+	return target{host: "127.0.0.1", port: port, user: "deploy", keyFile: keyFile, knownHostsFile: knownHosts, sudoPassword: sudoPassword, container: true}
 }
 
 func docker(t *testing.T, args ...string) string {
@@ -321,9 +439,12 @@ type project struct {
 	dir, bin string
 	tg       target
 	env      map[string]string // the env file's settings
+	compose  string            // docker-compose.deploy.yml
 }
 
-// The app serves APP_VERSION, after START_DELAY seconds; a worker sidecar runs the same image.
+// The app serves APP_VERSION, after START_DELAY seconds. Under init it dies at once on
+// SIGTERM, the worst case for requests in flight. Two sidecars run the same image, and a
+// backing service stands in for a database.
 const dockerfile = `FROM busybox:1.37
 ARG APP_VERSION=dev
 RUN adduser -D -H -u 10001 app && mkdir -p /www && echo "$APP_VERSION" > /www/index.html
@@ -332,18 +453,35 @@ EXPOSE 8080
 CMD ["sh", "-c", "sleep ${START_DELAY:-0}; exec httpd -f -p 8080 -h /www"]
 `
 
-const composeFile = `services:
+const composeFile = `volumes:
+  db_data:
+services:
   app:
     build: .
+    init: true
+    depends_on: [db]
+  db:
+    image: busybox:1.37
+    init: true
+    command: ["sleep", "infinity"]
+    environment:
+      GENERATION: 1
+    volumes:
+      - db_data:/data
   worker:
     image: ${APP_IMAGE}
-    command: ["sh", "-c", "while true; do sleep 3600; done"]
+    init: true
+    command: ["sleep", "infinity"]
+    depends_on: [app, db]
+  reports:
+    image: ${APP_IMAGE}
+    init: true
+    command: ["sleep", "infinity"]
 `
 
-func newProject(t *testing.T, tg target, bin string) *project {
-	p := &project{dir: t.TempDir(), bin: bin, tg: tg}
+func newProject(t *testing.T, tg target, bin, domain string) *project {
+	p := &project{dir: t.TempDir(), bin: bin, tg: tg, compose: composeFile}
 	writeFile(t, filepath.Join(p.dir, "Dockerfile"), dockerfile, 0o644)
-	writeFile(t, filepath.Join(p.dir, "docker-compose.deploy.yml"), composeFile, 0o644)
 	writeFile(t, filepath.Join(p.dir, ".dockerignore"), ".env.deploy*\n", 0o644)
 	p.env = map[string]string{
 		"DEPLOY_APP":                  "spa",
@@ -380,6 +518,7 @@ func (p *project) writeEnv(t *testing.T) {
 		fmt.Fprintf(&b, "%s=%q\n", k, p.env[k])
 	}
 	writeFile(t, filepath.Join(p.dir, ".env.deploy.e2e"), b.String(), 0o600)
+	writeFile(t, filepath.Join(p.dir, "docker-compose.deploy.yml"), p.compose, 0o644)
 }
 
 // ciVars are the variables by which local-deploy detects CI.
@@ -539,7 +678,10 @@ func (p *project) statusWith(t *testing.T, extraEnv []string) statusReport {
 
 // hostCheck runs read-only commands on the host as the deploy user. Each command uses a
 // new connection, so it sees group memberships that init added.
-type hostCheck struct{ tg target }
+type hostCheck struct {
+	tg     target
+	domain string // the site to request
+}
 
 func (h hostCheck) exec(t *testing.T, cmd string) (string, error) {
 	t.Helper()
@@ -579,13 +721,66 @@ func (h hostCheck) run(t *testing.T, cmd string) string {
 	return out
 }
 
-// get requests the site from nginx on the host and returns curl's output and exit code.
+// sudo runs cmd on the host as root.
+func (h hostCheck) sudo(t *testing.T, cmd string) string {
+	t.Helper()
+	return h.run(t, "echo "+remote.Quote(h.tg.sudoPassword)+" | sudo -S -p '' sh -c "+remote.Quote(cmd))
+}
+
+// containerID returns the running container of a compose service, or "".
+func (h hostCheck) containerID(t *testing.T, service string) string {
+	t.Helper()
+	return strings.TrimSpace(h.run(t, "docker ps -q --filter label=com.docker.compose.project="+site+" --filter label=com.docker.compose.service="+service))
+}
+
+// curl is a curl command that finds the site on the host itself, over HTTP or HTTPS.
+func (h hostCheck) curl() string {
+	return fmt.Sprintf("curl -sk -m 5 --resolve %[1]s:80:127.0.0.1 --resolve %[1]s:443:127.0.0.1", h.domain)
+}
+
+// get requests the site from nginx on the host, following the redirect to HTTPS if there
+// is one, and returns curl's output and exit code.
 func (h hostCheck) get(t *testing.T) (string, int) {
 	t.Helper()
-	out := h.run(t, "curl -s -m 5 -H 'Host: "+domain+"' http://127.0.0.1/; echo \"\nexit=$?\"")
+	out := h.run(t, h.curl()+" -L http://"+h.domain+"/; echo \"\nexit=$?\"")
 	i := strings.LastIndex(out, "\nexit=")
 	n, _ := strconv.Atoi(strings.TrimSpace(out[i+len("\nexit="):]))
 	return strings.TrimSpace(out[:i]), n
+}
+
+// underLoad runs fn while clients on the host request the site without pause, some with a
+// connection per request and some reusing theirs, and fails if any request fails. They use
+// HTTP/1.1: on every nginx reload, whoever causes it, curl 7 reports the HTTP/2 connections
+// that nginx closes as failed requests instead of retrying them, as browsers and curl 8 do.
+func (h hostCheck) underLoad(t *testing.T, fn func()) {
+	t.Helper()
+	scheme := "http"
+	if out := h.run(t, h.curl()+" -o /dev/null -w '%{redirect_url}' http://"+h.domain+"/"); strings.HasPrefix(out, "https:") {
+		scheme = "https"
+	}
+	stop := fmt.Sprintf("/tmp/e2e-stop-%d", time.Now().UnixNano())
+	url := scheme + "://" + h.domain + "/"
+	client := func(url string) string {
+		return fmt.Sprintf("(while [ ! -e %s ]; do %s --http1.1 -o /dev/null -w '%%{http_code} %%{errormsg}\\n' '%s'; done) &", stop, h.curl(), url)
+	}
+	load := "{ " + strings.Repeat(client(url)+" ", 3) + strings.Repeat(client(url+"?[1-100]")+" ", 3) + "wait; } | sort | uniq -c"
+	result := make(chan string, 1)
+	go func() {
+		out, err := h.exec(t, load)
+		if err != nil {
+			out += err.Error()
+		}
+		result <- out
+	}()
+	time.Sleep(time.Second)
+	fn()
+	time.Sleep(time.Second)
+	h.run(t, "touch "+stop)
+	out := strings.TrimSpace(<-result)
+	t.Logf("requests during the step, by status:\n%s", out)
+	if fields := strings.Fields(out); len(fields) != 2 || fields[1] != "200" {
+		t.Fatalf("requests failed:\n%s", out)
+	}
 }
 
 // await polls nginx for a few seconds, because `systemctl reload nginx` returns before the
