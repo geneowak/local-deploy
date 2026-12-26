@@ -297,11 +297,10 @@ func TestFlagsOverrideSettings(t *testing.T) {
 	if !ta.connected[0].UFW {
 		t.Fatal("init without --ufw ignored the DEPLOY_UFW default")
 	}
-	if err := newTestApp(t, dir, "", nil).Run(t.Context(), []string{"logs", "--service", "x", "--all"}); err == nil {
-		t.Fatal("logs --service with --all was accepted")
-	}
-	if err := newTestApp(t, dir, "", nil).Run(t.Context(), []string{"logs", "--tail", "-1"}); err == nil {
-		t.Fatal("a negative --tail was accepted")
+	for _, args := range [][]string{{"logs", "--service", "x", "--all"}, {"logs", "--tail", "-1"}, {"setup", "nope"}} {
+		if code := newTestApp(t, dir, "", nil).Main(t.Context(), args); code != exitUsage {
+			t.Errorf("%q: exit %d, want %d", args, code, exitUsage)
+		}
 	}
 }
 

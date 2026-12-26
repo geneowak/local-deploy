@@ -80,7 +80,7 @@ func (inv *invocation) setupCmd() *cobra.Command {
 		RunE: func(c *cobra.Command, args []string) error {
 			d, ok := drivers.Lookup(args[0])
 			if !ok {
-				return ui.WithHint(fmt.Errorf("unknown app driver %q", args[0]), "run `local-deploy drivers` to list the drivers")
+				return usageError{ui.WithHint(fmt.Errorf("unknown app driver %q", args[0]), "run `local-deploy drivers` to list the drivers")}
 			}
 			dir := inv.Dir
 			if dir == "" {
@@ -352,7 +352,10 @@ func (inv *invocation) logsCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, _ []string) error {
 			if opts.Tail < 0 {
-				return errors.New("--tail must not be negative")
+				return usageError{errors.New("--tail must not be negative")}
+			}
+			if opts.All && opts.Service != "" {
+				return usageError{errors.New("pass --service or --all, not both")}
 			}
 			s, err := inv.site(c.Context(), nil)
 			if err != nil {
@@ -366,7 +369,6 @@ func (inv *invocation) logsCmd() *cobra.Command {
 	c.Flags().IntVar(&opts.Tail, "tail", 100, "number of recent lines per container")
 	c.Flags().StringVar(&opts.Service, "service", "", "compose service to show, such as redis or queue (default: the live slot)")
 	c.Flags().BoolVar(&opts.All, "all", false, "show every service")
-	c.MarkFlagsMutuallyExclusive("service", "all")
 	return c
 }
 
