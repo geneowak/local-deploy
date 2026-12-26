@@ -88,6 +88,10 @@ A deploy that is cut off (a killed process, a lost connection) leaves the live r
 If traffic had just moved, the next deploy first moves it back to the recorded release, then
 continues. The site's lock is released within two minutes.
 
+Moving traffic reloads nginx. Requests in progress finish, and nginx closes idle connections, which
+browsers reopen by themselves. An API client that reuses HTTP/2 connections must do the same: one that
+never retries (curl before version 8, for example) can see a request fail at that moment.
+
 After the commit the release is live. If renaming the staged files, moving the workers, stopping the
 old slot or `--setup-ssl` fails then, the deploy reports which steps failed with a command to retry each one, and exits non-zero.
 

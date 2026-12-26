@@ -155,7 +155,7 @@ func (n *Nginx) Install(ctx context.Context) error {
 	script := strings.Join([]string{
 		"export DEBIAN_FRONTEND=noninteractive",
 		"if ! command -v nginx >/dev/null 2>&1 || ! command -v certbot >/dev/null 2>&1 || ! command -v openssl >/dev/null 2>&1; then " +
-			"apt-get update -qq && apt-get install -y -qq nginx certbot openssl; fi",
+			"apt-get -o Acquire::Retries=3 update -qq && apt-get -o Acquire::Retries=3 install -y -qq nginx certbot openssl; fi",
 		"mkdir -p " + acmeWebroot + "/.well-known/acme-challenge " + defaultCertDir,
 		fmt.Sprintf("if [ ! -f %[1]s/default.crt ]; then openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -subj /CN=local-deploy-default "+
 			"-keyout %[1]s/default.key -out %[1]s/default.crt 2>/dev/null && chmod 600 %[1]s/default.key; fi", defaultCertDir),

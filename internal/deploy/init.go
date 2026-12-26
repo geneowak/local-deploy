@@ -199,17 +199,17 @@ func installDocker(ctx context.Context, h Host, user string) error {
 	repo := strings.Join([]string{
 		". /etc/os-release",
 		`case "$ID" in ubuntu|debian) ;; *) echo "local-deploy installs Docker on Ubuntu and Debian only, not $ID" >&2; exit 1;; esac`,
-		"apt-get update -qq",
-		"apt-get install -y -qq ca-certificates curl",
+		"apt-get -o Acquire::Retries=3 update -qq",
+		"apt-get -o Acquire::Retries=3 install -y -qq ca-certificates curl",
 		"install -m 0755 -d /etc/apt/keyrings",
-		`curl -fsSL "https://download.docker.com/linux/$ID/gpg" -o /etc/apt/keyrings/docker.asc`,
+		`curl -fsSL --retry 3 "https://download.docker.com/linux/$ID/gpg" -o /etc/apt/keyrings/docker.asc`,
 		"chmod a+r /etc/apt/keyrings/docker.asc",
 		`echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$ID $VERSION_CODENAME stable" > /etc/apt/sources.list.d/docker.list`,
-		"apt-get update -qq",
+		"apt-get -o Acquire::Retries=3 update -qq",
 		// Docker keeps container logs forever by default, which fills the disk in time.
 		"mkdir -p /etc/docker",
 		"{ [ -e /etc/docker/daemon.json ] || printf '%s\\n' " + quote(dockerLogRotation) + " > /etc/docker/daemon.json; }",
-		"apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin",
+		"apt-get -o Acquire::Retries=3 install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin",
 	}, " && ")
 	script := strings.Join([]string{
 		"export DEBIAN_FRONTEND=noninteractive",
@@ -265,7 +265,7 @@ func configureUFW(ctx context.Context, h Host, sshPort int) error {
 	}
 	script := strings.Join([]string{
 		"export DEBIAN_FRONTEND=noninteractive",
-		"if ! command -v ufw >/dev/null 2>&1; then apt-get update -qq && apt-get install -y -qq ufw; fi",
+		"if ! command -v ufw >/dev/null 2>&1; then apt-get -o Acquire::Retries=3 update -qq && apt-get -o Acquire::Retries=3 install -y -qq ufw; fi",
 		allowSSH,
 		"ufw allow 80/tcp",
 		"ufw allow 443/tcp",

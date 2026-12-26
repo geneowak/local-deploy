@@ -252,7 +252,7 @@ func TestNginx_StatusRemoveAndDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(host.sudos, "\n")
-	for _, want := range []string{"apt-get install",
+	for _, want := range []string{"install -y -qq nginx certbot openssl",
 		"> /etc/nginx/conf.d/00-local-deploy.conf", "$local_deploy_connection_upgrade", "return 444", "-out /etc/nginx/local-deploy/default.crt"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in:\n%s", want, joined)
