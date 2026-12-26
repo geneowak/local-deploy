@@ -172,11 +172,19 @@ func (c *Client) connect(ctx context.Context, addr, user string, methods []ssh.A
 	if err != nil {
 		return nil, fmt.Errorf("dial ssh %s: %w", addr, err)
 	}
+	// ClientConfig.Timeout covers dialing only. A server that accepts the connection and
+	// then says nothing would hang the handshake, so it must present its host key in time.
+	// After that a person may be answering a prompt, and only ctx ends the handshake.
+	answered := false
+	silent := time.AfterFunc(c.opts.Timeout, func() { _ = raw.Close() })
+	stopWatching := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	defer stopWatching()
 	verify := c.opts.HostKeys.callback()
 	cfg := &ssh.ClientConfig{
 		User: user,
 		Auth: methods,
 		HostKeyCallback: func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+			answered = silent.Stop()
 			if err := verify(hostname, remote, key); err != nil {
 				return err
 			}
@@ -184,11 +192,16 @@ func (c *Client) connect(ctx context.Context, addr, user string, methods []ssh.A
 			return nil
 		},
 		HostKeyAlgorithms: c.opts.HostKeys.algorithms(addr, raw.RemoteAddr()),
-		Timeout:           c.opts.Timeout,
 	}
 	sshConn, chans, reqs, err := ssh.NewClientConn(raw, addr, cfg)
 	if err != nil {
 		_ = raw.Close()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !answered && !silent.Stop() {
+			err = fmt.Errorf("no answer within %s", c.opts.Timeout)
+		}
 		return nil, fmt.Errorf("ssh handshake with %s: %w", addr, err)
 	}
 	conn := ssh.NewClient(sshConn, chans, reqs)

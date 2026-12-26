@@ -287,6 +287,44 @@ func TestDialTCPAndClose(t *testing.T) {
 	}
 }
 
+// A server that accepts connections and never speaks must not hang the command.
+func TestDial_SilentServer(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	s := startServer(t)
+	opts := remote.Options{
+		Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, User: "deploy",
+		Auth: remote.KeyAuth{KeyFile: s.clientKey, AgentSocket: "/nonexistent"}, HostKeys: pinned(t, s),
+		Timeout: 100 * time.Millisecond,
+	}
+	if _, err := remote.Dial(t.Context(), opts); err == nil || !strings.Contains(err.Error(), "no answer within 100ms") {
+		t.Fatalf("Dial = %v, want a timeout", err)
+	}
+
+	opts.Timeout = time.Minute
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := remote.Dial(ctx, opts); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Dial with a cancelled context = %v", err)
+	}
+}
+
+// The handshake timeout covers the server's silence, not the person who checks its key.
+func TestDial_SlowHostKeyPrompt(t *testing.T) {
+	s := startServer(t)
+	keys, err := remote.KnownHosts(filepath.Join(t.TempDir(), "known_hosts"), func(_, _, _ string) (bool, error) {
+		time.Sleep(400 * time.Millisecond)
+		return true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dial(t, s, remote.Options{HostKeys: keys, Timeout: 200 * time.Millisecond})
+}
+
 func TestQuote(t *testing.T) {
 	if got := remote.Quote("it's"); got != `'it'\''s'` {
 		t.Fatalf("Quote = %q", got)

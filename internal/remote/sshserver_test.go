@@ -296,7 +296,7 @@ func (s *testServer) exec(ch ssh.Channel, cmd string) int {
 			_, _ = io.WriteString(ch.Stderr(), "mkdir: cannot create directory '/forbidden': Permission denied\n")
 			return 1
 		}
-		key := lastQuoted(strings.Split(cmd, " sh -c ")[0]) // the lock file
+		key := lastQuoted(strings.Split(cmd, " bash -c ")[0]) // the lock file
 		s.mu.Lock()
 		if s.locks[key] != nil {
 			s.mu.Unlock()

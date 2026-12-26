@@ -26,8 +26,14 @@ var ErrLockLost = errors.New("lost the remote lock")
 // other failures such as a directory that cannot be created.
 const lockBusyExit = 75
 
+// lockExpiry is how long the host keeps a lock whose holder has gone silent.
+const lockExpiry = 2 * time.Minute
+
 // Lock is a remote `flock` held by an open SSH session. The kernel releases it when the
-// session ends, so a crashed or disconnected client never leaves a stale lock behind.
+// session ends, so a crashed client leaves no stale lock behind. A client whose network
+// disappears (a closed laptop, a killed CI runner) does not end the session: sshd may keep
+// it for hours. So the client sends a line every keepAliveInterval, and the host releases
+// the lock after lockExpiry without one.
 type Lock struct {
 	once     sync.Once
 	sess     *ssh.Session
@@ -60,13 +66,14 @@ func (c *Client) AcquireLock(ctx context.Context, lockPath string, wait time.Dur
 	var stderr bytes.Buffer
 	sess.Stderr = &stderr
 
-	// The holder prints ACQUIRED, then blocks reading stdin; closing stdin releases the lock.
+	// The holder prints ACQUIRED, then reads stdin until it closes or falls silent. Only
+	// bash's read has a timeout; Ubuntu and Debian always have bash.
 	mode := "-n"
 	if wait > 0 {
 		mode = fmt.Sprintf("-w %d", int(wait.Round(time.Second).Seconds()))
 	}
-	cmd := fmt.Sprintf("mkdir -p %s && exec flock %s -E %d %s sh -c 'echo ACQUIRED; cat >/dev/null'",
-		Quote(path.Dir(lockPath)), mode, lockBusyExit, Quote(lockPath))
+	cmd := fmt.Sprintf("mkdir -p %s && exec flock %s -E %d %s bash -c 'echo ACQUIRED; while read -r -t %d; do :; done'",
+		Quote(path.Dir(lockPath)), mode, lockBusyExit, Quote(lockPath), int(lockExpiry.Seconds()))
 	if err := sess.Start(cmd); err != nil {
 		_ = sess.Close()
 		return nil, fmt.Errorf("start remote flock: %w", err)
@@ -118,7 +125,26 @@ func (c *Client) AcquireLock(ctx context.Context, lockPath string, wait time.Dur
 
 	l := &Lock{sess: sess, stdin: stdin, done: make(chan error, 1), released: make(chan struct{})}
 	go l.watch(done)
+	go l.beat()
 	return l, nil
+}
+
+// beat tells the host that the holder is alive until Release, then closes stdin, which
+// ends the session. It is the only user of stdin.
+func (l *Lock) beat() {
+	ticker := time.NewTicker(keepAliveInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-l.released:
+			_ = l.stdin.Close()
+			return
+		case <-ticker.C:
+			if _, err := io.WriteString(l.stdin, "\n"); err != nil {
+				return // the session is over; watch reports it
+			}
+		}
+	}
 }
 
 // watch records the lock as lost if its session ends before Release.
@@ -150,7 +176,6 @@ func (l *Lock) Release() error {
 	var err error
 	l.once.Do(func() {
 		close(l.released)
-		_ = l.stdin.Close()
 		select {
 		case waitErr := <-l.done:
 			var exitErr *ssh.ExitError
