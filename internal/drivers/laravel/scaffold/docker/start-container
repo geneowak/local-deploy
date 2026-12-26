@@ -11,17 +11,16 @@ mkdir -p \
     /var/www/html/storage/app/public \
     /var/www/html/storage/database \
     /var/www/html/storage/framework/sessions \
-    /var/www/html/storage/framework/views \
     /var/www/html/storage/framework/cache \
     /var/www/html/storage/logs
 
 # SQLite lives in storage/ so it survives releases; WAL lets the web and queue containers
-# share it.
+# share it. Without DB_DATABASE, Laravel would use a file inside the image.
 if [ "${DB_CONNECTION:-}" = "sqlite" ]; then
-    SQLITE_PATH="${DB_DATABASE:-/var/www/html/storage/database/database.sqlite}"
-    mkdir -p "$(dirname "$SQLITE_PATH")"
-    touch "$SQLITE_PATH"
-    sqlite3 "$SQLITE_PATH" "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;" >/dev/null
+    export DB_DATABASE="${DB_DATABASE:-/var/www/html/storage/database/database.sqlite}"
+    mkdir -p "$(dirname "$DB_DATABASE")"
+    touch "$DB_DATABASE"
+    sqlite3 "$DB_DATABASE" "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;" >/dev/null
 fi
 
 if [ "$#" -gt 0 ]; then

@@ -16,12 +16,29 @@ func TestValidate(t *testing.T) {
 	if _, err := d.Validate(map[string]string{"APP_URL": "https://example.com"}); err == nil || !strings.Contains(err.Error(), "APP_KEY") {
 		t.Fatalf("missing APP_KEY: %v", err)
 	}
-	warnings, err := d.Validate(map[string]string{"APP_KEY": "k", "APP_URL": "u", "APP_ENV": "production", "APP_DEBUG": "TRUE"})
+	warnings, err := d.Validate(map[string]string{"APP_KEY": "k", "APP_URL": "u", "APP_ENV": "production", "APP_DEBUG": "TRUE", "DB_CONNECTION": "pgsql"})
 	if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], "APP_DEBUG") {
 		t.Fatalf("debug warning = %q, %v", warnings, err)
 	}
-	if warnings, _ := d.Validate(map[string]string{"APP_KEY": "k", "APP_URL": "u", "APP_ENV": "local", "APP_DEBUG": "true"}); warnings != nil {
+	if warnings, _ := d.Validate(map[string]string{"APP_KEY": "k", "APP_URL": "u", "APP_ENV": "local", "APP_DEBUG": "true", "DB_CONNECTION": "pgsql"}); warnings != nil {
 		t.Fatalf("unexpected warnings outside production: %q", warnings)
+	}
+	// An SQLite file inside the image is lost with every deploy.
+	for _, tc := range []struct {
+		connection, database, url string
+		warn                      bool
+	}{
+		{"", "", "", true}, // Laravel's default is database/database.sqlite
+		{"sqlite", "", "", true},
+		{"sqlite", "/var/www/html/database/app.sqlite", "", true},
+		{"sqlite", "/var/www/html/storage/database/app.sqlite", "", false},
+		{"pgsql", "app", "", false},
+		{"", "", "pgsql://db/app", false},
+	} {
+		env := map[string]string{"APP_KEY": "k", "APP_URL": "u", "DB_CONNECTION": tc.connection, "DB_DATABASE": tc.database, "DB_URL": tc.url}
+		if warnings, err := d.Validate(env); err != nil || (len(warnings) == 1) != tc.warn {
+			t.Errorf("%+v: warnings %q, %v", tc, warnings, err)
+		}
 	}
 }
 

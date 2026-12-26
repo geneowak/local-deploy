@@ -57,11 +57,15 @@ var Driver = driver.Driver{
 	},
 }
 
-func validate(env map[string]string) ([]string, error) {
+func validate(env map[string]string) (warnings []string, err error) {
 	if strings.EqualFold(strings.TrimSpace(env["APP_ENV"]), "production") && strings.EqualFold(strings.TrimSpace(env["APP_DEBUG"]), "true") {
-		return []string{"APP_DEBUG=true with APP_ENV=production shows stack traces, and possibly secrets, to visitors"}, nil
+		warnings = append(warnings, "APP_DEBUG=true with APP_ENV=production shows stack traces, and possibly secrets, to visitors")
 	}
-	return nil, nil
+	if c := env["DB_CONNECTION"]; (c == "" || c == "sqlite") && env["DB_URL"] == "" && !strings.Contains(env["DB_DATABASE"], "/storage/") {
+		warnings = append(warnings, "every deploy replaces an SQLite database outside storage/: set DB_CONNECTION, and for SQLite also "+
+			"DB_DATABASE=/var/www/html/storage/database/database.sqlite")
+	}
+	return warnings, nil
 }
 
 // keepPreviousAppKey adds a replaced APP_KEY to APP_PREVIOUS_KEYS, so Laravel can still
