@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"regexp"
+	"strconv"
 	"strings"
 	"text/template"
 	"time"
@@ -221,7 +223,10 @@ func (n *Nginx) apply(ctx context.Context, site Site, upstream, siteFile string)
 func (n *Nginx) EnableTLS(ctx context.Context, site Site, email string) error {
 	var cmd strings.Builder
 	cmd.WriteString("certbot certonly --webroot -w " + acmeWebroot +
-		" --non-interactive --agree-tos --keep-until-expiring --expand --deploy-hook 'systemctl reload nginx'")
+		" --non-interactive --agree-tos --keep-until-expiring --deploy-hook 'systemctl reload nginx'" +
+		// One certificate per site, under the name the templates use, whatever its aliases
+		// are. Without these, dropping an alias would create a second one, <domain>-0001.
+		" --cert-name " + quote(site.Domain) + " --renew-with-new-domains")
 	if email != "" {
 		cmd.WriteString(" --email " + quote(email))
 	} else {
@@ -253,7 +258,11 @@ func (n *Nginx) DeleteCertificate(ctx context.Context, site Site) error {
 	return nil
 }
 
-// Status reports nginx's state, whether any of the site's files exist, and the certificate expiry.
+// upstreamServer matches the server directive of a rendered upstream file.
+var upstreamServer = regexp.MustCompile(`\bserver\s+127\.0\.0\.1:(\d+)`)
+
+// Status reports nginx's state, whether any of the site's files exist, the port its
+// upstream points at, and the certificate expiry.
 func (n *Nginx) Status(ctx context.Context, site Site) (Status, error) {
 	var st Status
 	name := site.Name
@@ -268,6 +277,12 @@ func (n *Nginx) Status(ctx context.Context, site Site) (Status, error) {
 		return st, fmt.Errorf("inspect nginx site files: %w", err)
 	}
 	st.SiteConfigured = strings.TrimSpace(out) == "present"
+	if out, err = n.host.Run(ctx, "cat "+quote(upstreamPath(name))+" 2>/dev/null || true"); err != nil {
+		return st, fmt.Errorf("read the nginx upstream: %w", err)
+	}
+	if m := upstreamServer.FindStringSubmatch(out); m != nil {
+		st.UpstreamPort, _ = strconv.Atoi(m[1])
+	}
 
 	// Certificates are readable by root only. Before `init` there is no site for the
 	// helper to read, and so no certificate.

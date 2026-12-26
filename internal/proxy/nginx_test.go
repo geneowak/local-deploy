@@ -192,7 +192,7 @@ func TestNginx_EnableTLS(t *testing.T) {
 	if err := proxy.NewNginx(host).EnableTLS(t.Context(), testSite(), "ops@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	want := "certbot certonly --webroot -w /var/www/html --non-interactive --agree-tos --keep-until-expiring --expand --deploy-hook 'systemctl reload nginx' --email 'ops@example.com' -d 'example.com' -d 'www.example.com'"
+	want := "certbot certonly --webroot -w /var/www/html --non-interactive --agree-tos --keep-until-expiring --deploy-hook 'systemctl reload nginx' --cert-name 'example.com' --renew-with-new-domains --email 'ops@example.com' -d 'example.com' -d 'www.example.com'"
 	if host.sudos[0] != want {
 		t.Fatalf("certbot = %q", host.sudos[0])
 	}
@@ -211,6 +211,7 @@ func TestNginx_StatusRemoveAndDelete(t *testing.T) {
 	host := newFakeHost()
 	host.runOut["systemctl is-active nginx"] = "active\n"
 	host.runOut["sites-enabled"] = "present\n"
+	host.runOut["cat '/etc/nginx/conf.d/example_com-upstream.conf'"] = "upstream example_com-backend {\n    server 127.0.0.1:8081;\n}\n"
 	host.privOut = "notAfter=Feb 11 23:59:59 2027 GMT\n"
 	ng := proxy.NewNginx(host)
 
@@ -218,7 +219,7 @@ func TestNginx_StatusRemoveAndDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !st.ServiceActive || !st.SiteConfigured || !st.CertExists || st.CertExpiresAt.Year() != 2027 {
+	if !st.ServiceActive || !st.SiteConfigured || !st.CertExists || st.CertExpiresAt.Year() != 2027 || st.UpstreamPort != 8081 {
 		t.Fatalf("Status = %+v", st)
 	}
 	if a := host.actions[0]; a.name != helper.CertInfo || !slices.Equal(a.args, siteArgs) {
@@ -227,7 +228,7 @@ func TestNginx_StatusRemoveAndDelete(t *testing.T) {
 
 	host.privOut = ""
 	host.runOut = map[string]string{}
-	if st, _ := ng.Status(t.Context(), testSite()); st.ServiceActive || st.SiteConfigured || st.CertExists {
+	if st, _ := ng.Status(t.Context(), testSite()); st.ServiceActive || st.SiteConfigured || st.CertExists || st.UpstreamPort != 0 {
 		t.Fatalf("empty Status = %+v", st)
 	}
 	// Before init the helper refuses the site: there is no certificate either.

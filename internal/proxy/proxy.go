@@ -50,6 +50,7 @@ type Site struct {
 type Status struct {
 	ServiceActive  bool      `json:"service_active"`
 	SiteConfigured bool      `json:"site_configured"`
+	UpstreamPort   int       `json:"upstream_port,omitempty"` // the port that gets the site's traffic; 0 if unknown
 	CertExists     bool      `json:"cert_exists"`
 	CertExpiresAt  time.Time `json:"cert_expires_at,omitzero"`
 }
