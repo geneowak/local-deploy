@@ -410,7 +410,7 @@ func (e *env) deps(answers string) deploy.Deps {
 		Proxy:   e.proxy,
 		Docker:  e.docker,
 		Console: ui.NewConsole(e.out, true),
-		Prompt:  ui.NewPrompter(strings.NewReader(answers), e.out, answers != ""),
+		Prompt:  ui.NewPrompter(context.Background(), strings.NewReader(answers), e.out, answers != ""),
 		Now:     func() time.Time { return e.clock },
 	}
 }

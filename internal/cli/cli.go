@@ -163,7 +163,7 @@ func (inv *invocation) start(c *cobra.Command) error {
 	case "gitlab":
 		inv.con.SetGroups(ui.GitLabSections)
 	}
-	inv.prompt = ui.NewPrompter(inv.In, inv.Err, inv.Terminal && !inv.noTTY)
+	inv.prompt = ui.NewPrompter(c.Context(), inv.In, inv.Err, inv.Terminal && !inv.noTTY)
 	inv.checkForUpdate(c.Context())
 	return nil
 }

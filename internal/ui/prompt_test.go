@@ -2,9 +2,12 @@ package ui_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/geneowak/local-deploy/internal/ui"
 )
@@ -12,7 +15,7 @@ import (
 func TestPrompter_SharesOneReader(t *testing.T) {
 	// Several answers arrive in one read; a fresh reader per prompt would drop the rest.
 	var out bytes.Buffer
-	p := ui.NewPrompter(strings.NewReader("yes\nexample.com\nhunter2\r\nNo\n"), &out, true)
+	p := ui.NewPrompter(t.Context(), strings.NewReader("yes\nexample.com\nhunter2\r\nNo\n"), &out, true)
 
 	if ok, err := p.Confirm("Deploy?"); err != nil || !ok {
 		t.Fatalf("Confirm = %v, %v", ok, err)
@@ -40,7 +43,7 @@ func TestPrompter_SharesOneReader(t *testing.T) {
 }
 
 func TestPrompter_TypedMismatch(t *testing.T) {
-	p := ui.NewPrompter(strings.NewReader("example.org\n"), &bytes.Buffer{}, true)
+	p := ui.NewPrompter(t.Context(), strings.NewReader("example.org\n"), &bytes.Buffer{}, true)
 	if ok, err := p.ConfirmTyped("", "example.com"); err != nil || ok {
 		t.Fatalf("ConfirmTyped mismatch = %v, %v", ok, err)
 	}
@@ -48,7 +51,7 @@ func TestPrompter_TypedMismatch(t *testing.T) {
 
 func TestPrompter_NotInteractive(t *testing.T) {
 	var out bytes.Buffer
-	p := ui.NewPrompter(strings.NewReader("y\n"), &out, false)
+	p := ui.NewPrompter(t.Context(), strings.NewReader("y\n"), &out, false)
 	if _, err := p.Confirm("Deploy?"); !errors.Is(err, ui.ErrNotInteractive) {
 		t.Fatalf("Confirm = %v", err)
 	}
@@ -94,5 +97,17 @@ func TestConsoleAndProgress(t *testing.T) {
 	if ui.FormatBytes(500) != "500 B" || ui.FormatBytes(2048) != "2.0 KiB" ||
 		ui.FormatBytes(5*1024*1024) != "5.0 MiB" || ui.FormatBytes(2*1024*1024*1024) != "2.00 GiB" {
 		t.Fatal("FormatBytes mismatch")
+	}
+}
+
+func TestPrompter_Interrupted(t *testing.T) {
+	in, _ := io.Pipe() // never answers
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	p := ui.NewPrompter(ctx, in, &bytes.Buffer{}, true)
+	for range 2 {
+		if _, err := p.Confirm("Deploy?"); !errors.Is(err, ui.ErrAborted) {
+			t.Fatalf("Confirm = %v, want ErrAborted", err)
+		}
 	}
 }
