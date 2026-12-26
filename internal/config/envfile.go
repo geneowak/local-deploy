@@ -2,9 +2,11 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -44,21 +46,48 @@ func ParseEnvFile(path string) (map[string]string, error) {
 	return parsed, nil
 }
 
-// ParseEnvBytes parses dotenv content without consulting the host process environment.
+// ParseEnvBytes parses dotenv content without consulting the host process environment. Its
+// errors name keys and lines, never values, which may be secret.
 func ParseEnvBytes(data []byte) (map[string]string, error) {
-	isolatedLookup := func(string) (string, bool) {
-		return "", false
-	}
-	parsed, err := dotenv.ParseWithLookup(bytes.NewReader(data), isolatedLookup)
+	// The first pass finds the names that the file sets. With them, the second can mark
+	// references to any other name. The library would replace those with nothing, which
+	// silently cuts off a password such as pa$word.
+	names, err := dotenv.ParseWithLookup(bytes.NewReader(data), func(string) (string, bool) { return "set", true })
 	if err != nil {
-		return nil, err
+		return nil, withoutValues(err)
 	}
-	for k := range parsed {
+	const mark = "\x00"
+	marked := false
+	parsed, err := dotenv.ParseWithLookup(bytes.NewReader(data), func(name string) (string, bool) {
+		if _, ok := names[name]; ok {
+			return "", false
+		}
+		marked = true
+		return mark, true
+	})
+	if err != nil {
+		return nil, withoutValues(err)
+	}
+	for _, k := range slices.Sorted(maps.Keys(parsed)) {
 		if k == "" || strings.ContainsFunc(k, unicode.IsSpace) {
-			return nil, fmt.Errorf("invalid variable name %q", k)
+			return nil, errors.New("a variable name is empty or contains a space")
+		}
+		if marked && strings.Contains(parsed[k], mark) {
+			return nil, fmt.Errorf("the value of %s has a $ that refers to a variable the file does not set: put the value in single quotes to keep the $ as it is", k)
 		}
 	}
 	return parsed, nil
+}
+
+var parseErrorStart = regexp.MustCompile(`^line \d+: [a-z ]+`)
+
+// withoutValues drops what the parser quotes from the file: part of a value, when a quote is
+// not closed or a value spans lines.
+func withoutValues(err error) error {
+	if start := strings.TrimSpace(parseErrorStart.FindString(err.Error())); start != "" {
+		return fmt.Errorf("%s (not shown, as it may be secret)", start)
+	}
+	return errors.New("a value has a ${ that does not start a variable reference: put the value in single quotes to keep the $ as it is")
 }
 
 // SplitDeployAndAppEnv separates DEPLOY_* tool configuration from runtime application variables.

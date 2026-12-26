@@ -3,12 +3,11 @@ package config
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 )
 
 func TestParseEnvBytes_IsolationQuotesAndInterpolation(t *testing.T) {
-	t.Setenv("LOCAL_SHELL_SECRET", "MUST_NEVER_LEAK")
-
 	raw := []byte(`
 # Deployment settings
 DEPLOY_HOST=203.0.113.10
@@ -17,7 +16,6 @@ DEPLOY_DOMAIN=find-mass.com
 # App variables
 APP_NAME="Find Mass"
 VITE_APP_TITLE="${APP_NAME} Portal"
-LEAK_CHECK="${LOCAL_SHELL_SECRET}"
 BCRYPT_SECRET='$2y$10$usesomesillystringfore7hnbRJHxXVLeakoG8K30oukPsA.ztMG'
 HASH_IN_QUOTES="p@ss#word!123" # trailing comment
 MixedCase_Key=PreservedExactCase
@@ -28,9 +26,6 @@ MixedCase_Key=PreservedExactCase
 		t.Fatalf("ParseEnvBytes unexpected error: %v", err)
 	}
 
-	if got := parsed["LEAK_CHECK"]; got != "" {
-		t.Fatalf("host env leaked into .env parse: got %q, want empty string", got)
-	}
 	if got := parsed["VITE_APP_TITLE"]; got != "Find Mass Portal" {
 		t.Fatalf("in-file interpolation failed: got %q, want %q", got, "Find Mass Portal")
 	}
@@ -42,6 +37,31 @@ MixedCase_Key=PreservedExactCase
 	}
 	if got := parsed["MixedCase_Key"]; got != "PreservedExactCase" {
 		t.Fatalf("key case not preserved: got %q", got)
+	}
+}
+
+// A $ that refers to nothing would silently cut the value short. The error must help to find
+// it without printing the value, which may be a password.
+func TestParseEnvBytes_ErrorsWithoutValues(t *testing.T) {
+	t.Setenv("SHELL_hunter2", "the shell's variables must not count")
+	for _, tc := range []struct{ raw, want string }{
+		{"A=1\nDB_PASSWORD=pa$hunter2\n", "the value of DB_PASSWORD has a $"},
+		{"DB_PASSWORD=\"pa${SHELL_hunter2}\"\n", "the value of DB_PASSWORD has a $"},
+		{"APP_NAME=x\nDB_PASSWORD=\"${APP_NAME}$hunter2\"\n", "the value of DB_PASSWORD has a $"},
+		{"DB_PASSWORD=hunter2${\n", "a value has a ${"},
+		{"DB_PASSWORD=\"hunter2\nB=2\n", "unterminated quoted value"},
+		{"KEY=-----BEGIN\nhunter2/+\n", "line 2: unexpected character"},
+		{"KEY=-----BEGIN\nhunter2 KEY-----\n", "line 2: key cannot contain a space"},
+	} {
+		_, err := ParseEnvBytes([]byte(tc.raw))
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("ParseEnvBytes(%q) = %v, want %q and no value", tc.raw, err, tc.want)
+		}
+	}
+	env, err := ParseEnvBytes([]byte("A=pa$$word\nB='pa$word'\nC=\"pa\\$word\"\nD=5$\nE=\"${A}!\"\n"))
+	want := map[string]string{"A": "pa$word", "B": "pa$word", "C": "pa$word", "D": "5$", "E": "pa$word!"}
+	if err != nil || !maps.Equal(env, want) {
+		t.Errorf("literal $: %q, %v, want %q", env, err, want)
 	}
 }
 
