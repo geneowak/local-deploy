@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -250,11 +251,22 @@ func installHelper(ctx context.Context, h Host, user string) error {
 	return nil
 }
 
+// configureUFW enables the firewall for SSH, HTTP and HTTPS. Behind port forwarding, sshd
+// listens on another port than sshPort, the one we connect to. Both are allowed, since a
+// firewall without the right one would lock everybody out.
 func configureUFW(ctx context.Context, h Host, sshPort int) error {
+	out, err := h.Run(ctx, `echo "${SSH_CONNECTION##* }"`)
+	if err != nil {
+		return fmt.Errorf("find the port sshd listens on: %w", err)
+	}
+	allowSSH := fmt.Sprintf("ufw allow %d/tcp", sshPort)
+	if port, err := strconv.Atoi(strings.TrimSpace(out)); err == nil && port != sshPort {
+		allowSSH += fmt.Sprintf(" && ufw allow %d/tcp", port)
+	}
 	script := strings.Join([]string{
 		"export DEBIAN_FRONTEND=noninteractive",
 		"if ! command -v ufw >/dev/null 2>&1; then apt-get update -qq && apt-get install -y -qq ufw; fi",
-		fmt.Sprintf("ufw allow %d/tcp", sshPort),
+		allowSSH,
 		"ufw allow 80/tcp",
 		"ufw allow 443/tcp",
 		"ufw --force enable",

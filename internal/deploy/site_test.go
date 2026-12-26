@@ -110,6 +110,27 @@ func TestInit_KeepsLivePorts(t *testing.T) {
 	}
 }
 
+// Behind port forwarding sshd listens on another port than DEPLOY_PORT. The firewall must
+// allow both, or init locks everybody out.
+func TestInit_FirewallKeepsSSHOpen(t *testing.T) {
+	for _, tc := range []struct{ sshdPort, want string }{
+		{"22", "ufw allow 22/tcp && ufw allow 80/tcp"},
+		{"2222", "ufw allow 22/tcp && ufw allow 2222/tcp && ufw allow 80/tcp"},
+		{"", "ufw allow 22/tcp && ufw allow 80/tcp"},
+	} {
+		s := scaffoldSite(t, "spa")
+		s.Config.UFW = true
+		e := newEnv()
+		e.host.sshdPort = tc.sshdPort
+		if err := deploy.Init(t.Context(), e.deps(""), s, deploy.InitOptions{Force: true}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(e.host.sudoCmds, "\n"); !strings.Contains(got, tc.want) {
+			t.Errorf("sshd on port %q: no %q in:\n%s", tc.sshdPort, tc.want, got)
+		}
+	}
+}
+
 func TestCheck_BeforeInit(t *testing.T) {
 	s := scaffoldSite(t, "spa")
 	e := newEnv()

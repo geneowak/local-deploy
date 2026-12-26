@@ -36,6 +36,7 @@ type fakeHost struct {
 	sudoCmds       []string
 	privileged     []string // helper actions: "<action> <args...>"
 	ssOutput       string   // `ss -tlnH` listeners
+	sshdPort       string   // the port in $SSH_CONNECTION
 	psOutput       string   // `docker compose ps --format json`
 	imagesOut      string   // `docker image ls`
 	logsOutput     string   // streamed by RunStreaming
@@ -98,6 +99,8 @@ func (f *fakeHost) Run(_ context.Context, cmd string) (string, error) {
 		}
 	case strings.HasPrefix(cmd, "docker load -i "):
 		f.loaded++
+	case strings.Contains(cmd, "${SSH_CONNECTION"):
+		return f.sshdPort + "\n", nil
 	case strings.Contains(cmd, "ss -tlnH"):
 		return f.ssOutput, nil
 	case strings.HasPrefix(cmd, "docker info"):
