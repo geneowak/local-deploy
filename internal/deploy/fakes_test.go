@@ -43,6 +43,9 @@ type fakeHost struct {
 	dialTarget     string   // where DialTCP really connects
 	failOn         string   // Run fails for commands containing this
 	failWrite      string   // WriteFile fails for names ending in this
+	lostReply      string   // WriteFile writes names ending in this, but reports an error
+	dropUpload     bool     // the next image file upload stops halfway, dropping the connection
+	onReconnect    func()   // runs during Reconnect
 	inspectOut     string   // `docker inspect` of a slot container: "<status> <exit code> <restarts>"
 	reconnected    int
 	locks          int // currently held
@@ -157,8 +160,14 @@ func (f *fakeHost) RunStreaming(_ context.Context, cmd string, stdin io.Reader, 
 	switch {
 	case cmd == "docker load":
 		f.loaded++
-	case strings.HasPrefix(cmd, "cat > "): // an image file upload
-		f.files[firstQuoted(cmd)] = string(data)
+	case strings.HasPrefix(cmd, "cat > "), strings.HasPrefix(cmd, "cat >> "): // an image file upload
+		if f.dropUpload {
+			f.dropUpload = false
+			f.files[firstQuoted(cmd)] += string(data[:len(data)/2])
+			f.mu.Unlock()
+			return errors.New("simulated dropped connection")
+		}
+		f.files[firstQuoted(cmd)] += string(data)
 	}
 	out := f.logsOutput
 	f.mu.Unlock()
@@ -185,6 +194,9 @@ func (f *fakeHost) WriteFile(_ context.Context, name string, data []byte, _ fs.F
 		return fmt.Errorf("simulated failure writing %s", name)
 	}
 	f.files[name] = string(data)
+	if f.lostReply != "" && strings.HasSuffix(name, f.lostReply) {
+		return fmt.Errorf("simulated lost connection after writing %s", name)
+	}
 	return nil
 }
 
@@ -251,6 +263,9 @@ func (f *fakeHost) Reconnect(context.Context) error {
 		return errors.New("reconnect while holding a lock")
 	}
 	f.reconnected++
+	if f.onReconnect != nil {
+		f.onReconnect()
+	}
 	return nil
 }
 
@@ -298,6 +313,19 @@ type fakeProxy struct {
 	removedSites []string
 	deletedCerts []string
 	failApply    bool // ApplySite fails, as when nginx -t rejects the site
+	lostReply    bool // ApplySite and SwitchUpstream move traffic, but report an error once
+	failSwitch   bool // SwitchUpstream fails, changing nothing
+	live         int  // the port nginx sends traffic to
+}
+
+// move sends traffic to site.Port.
+func (p *fakeProxy) move(site proxy.Site) error {
+	p.live = site.Port
+	if p.lostReply {
+		p.lostReply = false
+		return errors.New("simulated lost connection after moving traffic")
+	}
+	return nil
 }
 
 var _ proxy.Proxy = (*fakeProxy)(nil)
@@ -316,12 +344,15 @@ func (p *fakeProxy) ApplySite(_ context.Context, site proxy.Site) error {
 	}
 	p.siteExists = true
 	p.applied = append(p.applied, site)
-	return nil
+	return p.move(site)
 }
 
 func (p *fakeProxy) SwitchUpstream(_ context.Context, site proxy.Site) error {
+	if p.failSwitch {
+		return errors.New("simulated failure to switch the upstream")
+	}
 	p.switched = append(p.switched, site)
-	return nil
+	return p.move(site)
 }
 
 func (p *fakeProxy) EnableTLS(_ context.Context, site proxy.Site, _ string) error {
@@ -347,7 +378,7 @@ func (p *fakeProxy) Status(context.Context, proxy.Site) (proxy.Status, error) {
 	if p.certExists {
 		expires = time.Date(2027, 2, 11, 0, 0, 0, 0, time.UTC)
 	}
-	return proxy.Status{ServiceActive: p.active, SiteConfigured: p.siteExists, CertExists: p.certExists, CertExpiresAt: expires}, nil
+	return proxy.Status{ServiceActive: p.active, SiteConfigured: p.siteExists, UpstreamPort: p.live, CertExists: p.certExists, CertExpiresAt: expires}, nil
 }
 
 // env is a test environment: fakes plus the console output and the user's typed answers.

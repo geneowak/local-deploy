@@ -1,16 +1,19 @@
 package deploy_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/geneowak/local-deploy/internal/deploy"
-	"github.com/geneowak/local-deploy/internal/proxy"
 	"github.com/geneowak/local-deploy/internal/ui"
 )
 
@@ -22,7 +25,7 @@ func liveSite(t *testing.T, app string, e *env) deploy.Site {
 	dir := s.Config.AppDeployDir()
 	e.host.files[dir+"/shared/.env"] = "LIVE=1\n"
 	e.host.files[dir+"/docker-compose.yml"] = "# live compose file\n"
-	e.proxy.siteExists, e.proxy.active = true, true
+	e.proxy.siteExists, e.proxy.active, e.proxy.live = true, true, 8080
 	return s
 }
 
@@ -43,6 +46,9 @@ func unchanged(t *testing.T, e *env, s deploy.Site, stateBefore string) {
 	}
 	if !strings.Contains(e.host.allCmds(), "rm -sf app-green") {
 		t.Error("the new slot was not removed")
+	}
+	if e.proxy.live != 8080 {
+		t.Errorf("nginx sends traffic to port %d, want the live slot's 8080", e.proxy.live)
 	}
 	if e.host.locks != 0 {
 		t.Error("the lock was kept")
@@ -122,7 +128,6 @@ func TestDeploy_CutoverFails(t *testing.T) {
 	s := liveSite(t, "spa", e)
 	e.host.serveHealth(t, http.StatusOK)
 	before := e.host.file(s.Config.AppDeployDir() + "/state.json")
-	e.proxy.siteExists = false // forces ApplySite
 	e.proxy.failApply = true
 	if _, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); !errors.Is(err, deploy.ErrRelease) || !strings.Contains(err.Error(), "nginx -t") {
 		t.Fatalf("Deploy = %v", err)
@@ -142,10 +147,155 @@ func TestDeploy_CommitFailsMovesTrafficBack(t *testing.T) {
 	}
 	e.host.failWrite = ""
 	unchanged(t, e, s, before)
-	// Traffic went to green (a whole site or an upstream switch), then back to blue.
-	moves := append(append([]proxy.Site{}, e.proxy.applied...), e.proxy.switched...)
-	if len(moves) != 2 || moves[0].Port != 8081 || moves[1].Port != 8080 {
-		t.Fatalf("traffic moves %+v, want to green and back to blue", moves)
+	if len(e.proxy.applied) != 1 || e.proxy.applied[0].Port != 8081 {
+		t.Fatalf("applied %+v, want green before the failed commit", e.proxy.applied)
+	}
+}
+
+// The connection can drop after traffic moved, so a failed cutover does not mean that
+// nginx still serves the old slot.
+func TestDeploy_LostReplyDuringCutoverMovesTrafficBack(t *testing.T) {
+	e := newEnv()
+	s := liveSite(t, "spa", e)
+	e.host.serveHealth(t, http.StatusOK)
+	before := e.host.file(s.Config.AppDeployDir() + "/state.json")
+	e.proxy.lostReply = true
+	if _, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); !errors.Is(err, deploy.ErrRelease) {
+		t.Fatalf("Deploy = %v, want ErrRelease", err)
+	}
+	unchanged(t, e, s, before)
+}
+
+// A slot that nginx may be serving is never removed.
+func TestDeploy_KeepsSlotWhenTrafficCannotMoveBack(t *testing.T) {
+	e := newEnv()
+	s := liveSite(t, "spa", e)
+	e.host.serveHealth(t, http.StatusOK)
+	e.proxy.lostReply, e.proxy.failSwitch = true, true
+	if _, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); !errors.Is(err, deploy.ErrRelease) {
+		t.Fatalf("Deploy = %v, want ErrRelease", err)
+	}
+	if e.proxy.live != 8081 || strings.Contains(e.host.allCmds(), "rm -sf app-green") {
+		t.Fatalf("traffic is on port %d, and app-green was removed", e.proxy.live)
+	}
+	if !strings.Contains(e.out.String(), "app-green is left running") {
+		t.Fatalf("the output does not say so:\n%s", e.out)
+	}
+}
+
+// Saving state.json can succeed although the reply is lost: the release is then live.
+func TestDeploy_LostReplyDuringCommitIsLive(t *testing.T) {
+	e := newEnv()
+	s := liveSite(t, "spa", e)
+	e.host.serveHealth(t, http.StatusOK)
+	e.host.lostReply = "/state.json"
+	if _, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	if st := mustLoadState(t, e.host, s); st.ActiveSlot != deploy.Green || e.proxy.live != 8081 {
+		t.Fatalf("state says %s, traffic is on port %d", st.ActiveSlot, e.proxy.live)
+	}
+}
+
+// A deploy killed between moving traffic and the commit leaves nginx on the slot that
+// state.json calls idle. The next deploy must not replace that slot while it is live.
+func TestDeploy_RepairsAnInterruptedCutover(t *testing.T) {
+	e := newEnv()
+	s := liveSite(t, "spa", e)
+	e.proxy.live = 8081
+	e.host.serveHealth(t, http.StatusBadGateway) // the recorded slot does not answer
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	if _, err := deploy.Deploy(ctx, e.deps(""), s, deploy.DeployOptions{Force: true}); !errors.Is(err, deploy.ErrPreflight) || !strings.Contains(ui.Hint(err), "start app-blue") {
+		t.Fatalf("Deploy = %v (hint %q), want ErrPreflight", err, ui.Hint(err))
+	}
+	if e.proxy.live != 8081 || len(e.docker.builds) != 0 {
+		t.Fatalf("traffic is on port %d after %d build(s); nothing should have changed", e.proxy.live, len(e.docker.builds))
+	}
+
+	e.host.serveHealth(t, http.StatusOK)
+	if _, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.proxy.switched) != 1 || e.proxy.switched[0].Port != 8080 || e.proxy.live != 8081 {
+		t.Fatalf("switched %+v, traffic on port %d; want back to blue, then the release on green", e.proxy.switched, e.proxy.live)
+	}
+}
+
+// Every deploy writes the nginx site, so changed settings take effect.
+func TestDeploy_AppliesChangedNginxSettings(t *testing.T) {
+	e := newEnv()
+	s := liveSite(t, "spa", e)
+	st := activeState(s)
+	st.SSLEnabled = true
+	mustSaveState(t, e.host, s, st)
+	e.host.serveHealth(t, http.StatusOK)
+	s.Config.ClientMaxBodySize = "200m"
+	s.Config.DomainAliases = []string{"www.example.com"}
+	if _, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	// TLS stays on although the fake has no certificate: nginx decides, not a fallback to HTTP.
+	if a := e.proxy.applied; len(a) != 1 || a[0].ClientMaxBodySize != "200m" || !a[0].TLS {
+		t.Fatalf("applied %+v", a)
+	}
+	if !strings.Contains(e.out.String(), "run `local-deploy ssl`") {
+		t.Fatalf("no hint to renew the certificate for the new alias:\n%s", e.out)
+	}
+}
+
+// A sidecar that left the compose file would otherwise run the old release forever.
+func TestDeploy_RemovesDroppedSidecars(t *testing.T) {
+	e := newEnv()
+	s := liveSite(t, "laravel", e)
+	if err := os.WriteFile(filepath.Join(s.Project, "docker-compose.deploy.yml"), []byte(laravelWithSidecar), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st := activeState(s)
+	st.Sidecars = []string{"queue", "reports"}
+	mustSaveState(t, e.host, s, st)
+	e.host.serveHealth(t, http.StatusOK)
+	if _, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	cmds := e.host.allCmds()
+	if !strings.Contains(cmds, "com.docker.compose.service=reports)") || strings.Contains(cmds, "com.docker.compose.service=queue") {
+		t.Fatalf("want only `reports` removed:\n%s", cmds)
+	}
+	if st := mustLoadState(t, e.host, s); !slices.Equal(st.Sidecars, []string{"queue"}) {
+		t.Fatalf("sidecars in state: %q", st.Sidecars)
+	}
+}
+
+func TestDeploy_FileTransferReconnects(t *testing.T) {
+	for name, meddle := range map[string]bool{"resumes": false, "stops if the site changed": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { // retries wait
+				e := newEnv()
+				s := liveSite(t, "spa", e)
+				s.Config.TransferMode = "file"
+				s.Config.ReleaseCmd = "stop here"
+				e.host.failOn = "stop here" // no health checks: the bubble has no network
+				e.host.dropUpload = true
+				if meddle {
+					e.host.onReconnect = func() {
+						name := s.Config.AppDeployDir() + "/state.json"
+						e.host.files[name] = regexp.MustCompile(`"updated_at": "[^"]*"`).ReplaceAllString(e.host.files[name], `"updated_at": "2001-01-01T00:00:00Z"`)
+					}
+				}
+				_, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
+				want, loaded := "release command failed", 1
+				if meddle {
+					want, loaded = "another operation changed the site", 0
+				}
+				if err == nil || !strings.Contains(err.Error(), want) || e.host.loaded != loaded {
+					t.Fatalf("Deploy = %v with %d image(s) loaded, want %q", err, e.host.loaded, want)
+				}
+				if e.host.reconnected == 0 || e.host.locks != 0 {
+					t.Fatalf("%d reconnects, %d lock(s) still held", e.host.reconnected, e.host.locks)
+				}
+			})
+		})
 	}
 }
 
@@ -157,7 +307,7 @@ func TestDeploy_FollowUpFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.host.serveHealth(t, http.StatusOK)
-	e.host.failOn = "--profile sidecars up -d"
+	e.host.failOn = "--profile sidecars up -d --no-deps queue"
 
 	_, err := deploy.Deploy(t.Context(), e.deps(""), s, deploy.DeployOptions{Force: true})
 	if !errors.Is(err, deploy.ErrFollowUp) || !strings.Contains(err.Error(), "is live on green") {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/geneowak/local-deploy/internal/docker"
 )
@@ -114,34 +115,72 @@ func TestStreamImage(t *testing.T) {
 	}
 }
 
-func TestTransferImageFile_ResumesAfterDrop(t *testing.T) {
-	host := newFakeHost()
-	host.dropFirst = true
-	const remotePath = "/opt/deployments/site/.tmp-image.tar.gz"
-	if err := docker.TransferImageFile(t.Context(), image, host, "site-app:2", remotePath, 3, nil); err != nil {
-		t.Fatalf("TransferImageFile: %v", err)
-	}
-	if !bytes.Equal(host.loaded, image) {
-		t.Fatal("loaded image differs from the original")
-	}
-	if !slices.ContainsFunc(host.cmds, func(c string) bool { return strings.HasPrefix(c, "cat >> ") }) {
-		t.Fatalf("expected a resumed (appending) upload, commands: %q", host.cmds)
-	}
-	if _, ok := host.files[remotePath]; ok {
-		t.Fatal("remote archive was not removed")
+// brokenHost's `docker load` fails before reading the image, as on a full disk.
+type brokenHost struct{ *fakeHost }
+
+func (brokenHost) RunStreaming(_ context.Context, _ string, _ io.Reader, _, stderr io.Writer) error {
+	_, _ = io.WriteString(stderr, "no space left on device")
+	return errors.New("exit status 1")
+}
+
+func TestStreamImage_ReportsTheHostsError(t *testing.T) {
+	err := docker.StreamImage(t.Context(), image, brokenHost{newFakeHost()}, "site-app:1", nil)
+	if err == nil || !strings.Contains(err.Error(), "no space left on device") {
+		t.Fatalf("StreamImage = %v, want the host's error", err)
 	}
 }
 
-func TestTransferImageFile_ResetsOversizedLeftover(t *testing.T) {
-	host := newFakeHost()
-	const remotePath = "/opt/deployments/site/.tmp-image.tar.gz"
-	host.files[remotePath] = bytes.Repeat([]byte("Z"), 1<<20)
-	small := memImage("small-image")
-	if err := docker.TransferImageFile(t.Context(), small, host, "site-app:3", remotePath, 2, nil); err != nil {
-		t.Fatalf("TransferImageFile: %v", err)
-	}
-	if !bytes.Equal(host.loaded, small) {
-		t.Fatalf("loaded %q", host.loaded)
+const remotePath = "/opt/deployments/site/.tmp-image.tar.gz"
+
+func TestTransferImageFile_ResumesAfterDrop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) { // failed reconnects wait before the next one
+		host := newFakeHost()
+		host.dropFirst = true
+		reconnects := 0
+		reconnect := func(context.Context) error {
+			if reconnects++; reconnects < 3 {
+				return errors.New("network is unreachable")
+			}
+			return nil
+		}
+		if err := docker.TransferImageFile(t.Context(), image, host, "site-app:2", remotePath, reconnect, nil); err != nil {
+			t.Fatalf("TransferImageFile: %v", err)
+		}
+		if !bytes.Equal(host.loaded, image) || reconnects != 3 {
+			t.Fatalf("loaded %d bytes after %d reconnects", len(host.loaded), reconnects)
+		}
+		if !slices.ContainsFunc(host.cmds, func(c string) bool { return strings.HasPrefix(c, "cat >> ") }) {
+			t.Fatalf("expected a resumed (appending) upload, commands: %q", host.cmds)
+		}
+		if _, ok := host.files[remotePath]; ok {
+			t.Fatal("remote archive was not removed")
+		}
+	})
+}
+
+func TestTransferImageFile_GivesUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		host := newFakeHost()
+		host.dropFirst = true
+		err := docker.TransferImageFile(t.Context(), image, host, "site-app:2", remotePath,
+			func(context.Context) error { return errors.New("network is unreachable") }, nil)
+		if err == nil || !strings.Contains(err.Error(), "network is unreachable") || host.loaded != nil {
+			t.Fatalf("TransferImageFile = %v", err)
+		}
+	})
+}
+
+// What a killed deploy left behind belongs to another image, whatever its size.
+func TestTransferImageFile_IgnoresLeftovers(t *testing.T) {
+	for _, size := range []int{5, 1 << 20} {
+		host := newFakeHost()
+		host.files[remotePath] = bytes.Repeat([]byte("Z"), size)
+		if err := docker.TransferImageFile(t.Context(), image, host, "site-app:3", remotePath, nil, nil); err != nil {
+			t.Fatalf("with a leftover of %d bytes: %v", size, err)
+		}
+		if !bytes.Equal(host.loaded, image) {
+			t.Fatalf("with a leftover of %d bytes, the loaded image differs", size)
+		}
 	}
 }
 

@@ -137,6 +137,20 @@ func SaveState(ctx context.Context, h Host, siteDir string, st *State) error {
 	return h.WriteFile(ctx, statePath(siteDir), append(payload, '\n'), 0o644)
 }
 
+// commitState saves next, which names a new live release. The connection may fail after the
+// file was replaced, so an error counts only if state.json does not name that release.
+func commitState(ctx context.Context, h Host, siteDir string, next *State) error {
+	err := SaveState(ctx, h, siteDir, next)
+	if err == nil {
+		return nil
+	}
+	saved, loadErr := LoadState(context.WithoutCancel(ctx), h, siteDir)
+	if loadErr == nil && saved != nil && saved.ActiveSlot == next.ActiveSlot && saved.ActiveImage == next.ActiveImage {
+		return nil
+	}
+	return err
+}
+
 // loadSite loads the site's state and checks that it belongs to this env file: the same
 // domain and the same app driver. A site without state needs `init`.
 // These failures are marked ErrPreflight.

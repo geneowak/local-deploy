@@ -143,29 +143,18 @@ func saveSiteState(ctx context.Context, d Deps, s Site, existing *State) (*State
 	if err != nil {
 		return nil, err
 	}
-	st := &State{
-		AppType:         s.Driver.Name,
-		WebServer:       cfg.WebServer,
-		DeployUser:      cfg.User,
-		Status:          StatusInitialized,
-		Domain:          cfg.Domain,
-		DomainAliases:   cfg.DomainAliases,
-		RedirectAliases: cfg.RedirectAliases,
-		SanitizedDomain: cfg.SanitizedDomain,
-		BluePort:        blue,
-		GreenPort:       green,
-		ContainerPort:   cfg.ContainerPort,
-	}
+	st := &State{Status: StatusInitialized}
 	if existing != nil && existing.Status != StatusInitialized { // keep the releases and their slots
 		if existing.Status == StatusActive && (blue != existing.BluePort || green != existing.GreenPort) {
 			return nil, ui.WithHint(fmt.Errorf("the ports of live site %s cannot change (%d/%d to %d/%d)",
 				cfg.Domain, existing.BluePort, existing.GreenPort, blue, green), "keep the current ports, or run `local-deploy destroy` first")
 		}
-		st.Status = existing.Status
-		st.ActiveSlot, st.ActiveImage = existing.ActiveSlot, existing.ActiveImage
-		st.PreviousSlot, st.PreviousImage = existing.PreviousSlot, existing.PreviousImage
-		st.Sidecars, st.SSLEnabled = existing.Sidecars, existing.SSLEnabled
+		*st = *existing
 	}
+	st.AppType, st.WebServer, st.DeployUser = s.Driver.Name, cfg.WebServer, cfg.User
+	st.Domain, st.SanitizedDomain = cfg.Domain, cfg.SanitizedDomain
+	st.DomainAliases, st.RedirectAliases = cfg.DomainAliases, cfg.RedirectAliases
+	st.BluePort, st.GreenPort, st.ContainerPort = blue, green, cfg.ContainerPort
 	if err := SaveState(ctx, h, s.dir(), st); err != nil {
 		return nil, err
 	}
@@ -198,8 +187,13 @@ func prepareDeployPath(ctx context.Context, h Host, cfg *config.Config) error {
 	return nil
 }
 
+// dockerLogRotation is the daemon.json of a Docker that init installs. It keeps the last
+// 50 MB of each container's log.
+const dockerLogRotation = `{"log-driver": "json-file", "log-opts": {"max-size": "10m", "max-file": "5"}}`
+
 // installDocker installs Docker Engine and the Compose plugin from Docker's apt repository,
-// unless both are already there, and adds the deploy user to the docker group.
+// unless both are already there, and adds the deploy user to the docker group. It never
+// changes the settings of a Docker that was there before.
 func installDocker(ctx context.Context, h Host, user string) error {
 	repo := strings.Join([]string{
 		". /etc/os-release",
@@ -211,6 +205,9 @@ func installDocker(ctx context.Context, h Host, user string) error {
 		"chmod a+r /etc/apt/keyrings/docker.asc",
 		`echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/$ID $VERSION_CODENAME stable" > /etc/apt/sources.list.d/docker.list`,
 		"apt-get update -qq",
+		// Docker keeps container logs forever by default, which fills the disk in time.
+		"mkdir -p /etc/docker",
+		"{ [ -e /etc/docker/daemon.json ] || printf '%s\\n' " + quote(dockerLogRotation) + " > /etc/docker/daemon.json; }",
 		"apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin",
 	}, " && ")
 	script := strings.Join([]string{

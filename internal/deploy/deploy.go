@@ -46,9 +46,13 @@ type release struct {
 	slot    Slot // the slot receiving this release
 	image   string
 
-	env      config.MergeResult      // the env file merged into the host's shared/.env
-	compose  compose.TransformResult // the compose file that becomes docker-compose.yml
-	switched bool                    // traffic has moved to slot
+	env     config.MergeResult      // the env file merged into the host's shared/.env
+	compose compose.TransformResult // the compose file that becomes docker-compose.yml
+	tls     bool                    // the site is served over HTTPS
+	// cutting is set just before traffic moves. From then on nginx may point at slot, also
+	// when the command that moves it fails: the connection may drop after it took effect.
+	cutting bool
+	dropped []string // sidecars of the previous release that this one no longer has
 }
 
 // Deploy builds the project's image locally, loads it on the host, starts it in the idle
@@ -58,7 +62,8 @@ type release struct {
 // recording the new slot in state.json, and promotes the staged files to the live ones.
 // A failure before the commit removes the new slot and the staged files, leaving the live
 // release, its files and state.json as they were. After the commit, failures are reported
-// with commands to retry them (ErrFollowUp).
+// with commands to retry them (ErrFollowUp). A deploy cut off between moving traffic and
+// the commit is repaired by the next one (repairTraffic).
 //
 // Once the release is live, Deploy returns the site's state, also with ErrFollowUp.
 func Deploy(ctx context.Context, d Deps, s Site, opts DeployOptions) (*State, error) {
@@ -98,6 +103,9 @@ func Deploy(ctx context.Context, d Deps, s Site, opts DeployOptions) (*State, er
 	if err := checkPorts(cfg, st, claimed); err != nil {
 		return nil, mark(ErrPreflight, err)
 	}
+	if err := repairTraffic(ctx, d, s, st); err != nil {
+		return nil, mark(ErrPreflight, err)
+	}
 	merged, err := mergeSharedEnv(ctx, d.Host, s)
 	if err != nil {
 		return nil, err
@@ -107,18 +115,53 @@ func Deploy(ctx context.Context, d Deps, s Site, opts DeployOptions) (*State, er
 	}
 
 	r := &release{d: d, s: s, opts: opts, project: p, lock: held, state: st, slot: st.NextSlot(), env: merged, daemon: daemon}
+	defer func() { _ = r.lock.Release() }() // reconnect may have replaced held
 	if err := r.build(ctx); err != nil {
 		return nil, err
 	}
 	if err := r.transfer(ctx); err != nil {
 		return nil, err
 	}
-	for _, step := range []func(context.Context) error{r.stage, r.startBacking, r.runRelease, r.start, r.cutover, r.commit} {
-		if err := step(ctx); err != nil {
+	for _, step := range []func(context.Context) error{r.stage, r.startBacking, r.runRelease, r.start, r.cutover} {
+		err := r.lock.Err() // without the lock, another operation may be changing the site
+		if err == nil {
+			err = step(ctx)
+		}
+		if err != nil {
 			return nil, r.abort(ctx, err)
 		}
 	}
+	if err := r.commit(ctx); err != nil {
+		return nil, r.abort(ctx, err)
+	}
 	return r.state, r.followUp(ctx)
+}
+
+// repairTraffic handles a deploy or rollback that was cut off (a killed process, a lost
+// connection) after it moved traffic and before it recorded that. nginx then serves the
+// slot that state calls idle, which the next release would replace while it is live. The
+// recorded slot still runs, as it is stopped only after the commit, so traffic moves back.
+func repairTraffic(ctx context.Context, d Deps, s Site, st *State) error {
+	if st.Status != StatusActive {
+		return nil
+	}
+	status, err := d.Proxy.Status(ctx, s.proxySite(0, false))
+	if err != nil {
+		return err
+	}
+	idle := st.NextSlot()
+	if status.UpstreamPort != st.Port(idle) {
+		return nil
+	}
+	d.Console.Warnf("nginx sends traffic to %s, but the recorded live release is on %s: an earlier command was cut off", idle, st.ActiveSlot)
+	probe := PollOptions{Port: st.ActivePort(), Path: s.Config.HealthPath, Interval: time.Second, Timeout: 10 * time.Second}
+	if _, err := PollHealth(ctx, d.Host.DialTCP, probe); err != nil {
+		start := siteCompose(s.dir(), st.ActiveImage, string(st.ActiveSlot)).String("up", "-d", "--no-deps", st.ActiveSlot.Service())
+		return ui.WithHint(fmt.Errorf("traffic stays on %s, because %s is not healthy: %w", idle, st.ActiveSlot, err),
+			fmt.Sprintf("start %s, then try again: %s", st.ActiveSlot.Service(), onHost(s.Config, start)))
+	}
+	d.Console.Stepf("Moving traffic back to %s (port %d)", st.ActiveSlot, st.ActivePort())
+	return d.Proxy.SwitchUpstream(ctx, s.proxySite(st.ActivePort(), st.SSLEnabled))
 }
 
 // build builds the image for the host's platform.
@@ -158,6 +201,35 @@ func (r *release) build(ctx context.Context) error {
 	return nil
 }
 
+// staleLockWait outlasts the lock of a connection that dropped without the host noticing
+// (see remote.Lock).
+const staleLockWait = 3 * time.Minute
+
+// reconnect restores a connection that dropped during an upload. The site lock ended with
+// it, so it is taken again, unless another operation changed the site in the meantime.
+func (r *release) reconnect(ctx context.Context) error {
+	r.d.Console.Warnf("The upload was cut off; reconnecting to %s", r.s.Config.Host)
+	_ = r.lock.Release()
+	if err := r.d.Host.Reconnect(ctx); err != nil {
+		return err
+	}
+	d := r.d
+	d.LockTimeout = max(d.LockTimeout, staleLockWait)
+	held, err := lock(ctx, d, r.s)
+	if err != nil {
+		return err
+	}
+	r.lock = held
+	st, err := loadSite(ctx, d.Host, r.s)
+	if err != nil {
+		return err
+	}
+	if !st.UpdatedAt.Equal(r.state.UpdatedAt) {
+		return errors.New("another operation changed the site while the connection was down")
+	}
+	return nil
+}
+
 // transfer loads the image into the host's Docker daemon.
 func (r *release) transfer(ctx context.Context) error {
 	con, cfg := r.d.Console, r.s.Config
@@ -165,7 +237,7 @@ func (r *release) transfer(ctx context.Context) error {
 	progress := ui.NewTransferReporter(con, "Sending "+r.image)
 	var err error
 	if cfg.TransferMode == "file" {
-		err = docker.TransferImageFile(ctx, r.d.Docker, r.d.Host, r.image, path.Join(r.s.dir(), ".tmp-image.tar.gz"), 3, progress.Update)
+		err = docker.TransferImageFile(ctx, r.d.Docker, r.d.Host, r.image, path.Join(r.s.dir(), ".tmp-image.tar.gz"), r.reconnect, progress.Update)
 	} else {
 		err = docker.StreamImage(ctx, r.d.Docker, r.d.Host, r.image, progress.Update)
 	}
@@ -182,7 +254,6 @@ func (r *release) transfer(ctx context.Context) error {
 func (r *release) stage(ctx context.Context) error {
 	con, cfg, h, st := r.d.Console, r.s.Config, r.d.Host, r.state
 	siteDir := r.s.dir()
-	st.ContainerPort = cfg.ContainerPort
 
 	con.Stepf("Staging shared/.env and the compose file")
 	reportMerge(con, r.env)
@@ -319,75 +390,85 @@ func slotAlive(h Host, c composeCmd, slot Slot) func(context.Context) error {
 	}
 }
 
-// cutover moves traffic to the new slot. It writes the whole nginx site when the site is
-// new, restored after destroy, or its domains changed; otherwise it swaps the upstream.
+// cutover moves traffic to the new slot. It writes the whole nginx site, so changed
+// templates, domains and settings take effect with the release that has them.
 func (r *release) cutover(ctx context.Context) error {
 	con, cfg, st := r.d.Console, r.s.Config, r.state
 	port := st.Port(r.slot)
-	// Without the lock another operation may be changing the site; do not switch traffic.
-	if err := r.lock.Err(); err != nil {
-		return err
-	}
 	con.Stepf("Moving traffic to %s (port %d)", r.slot, port)
 
-	status, err := r.d.Proxy.Status(ctx, r.s.proxySite(0, false))
-	if err != nil {
+	// A live HTTPS site never falls back to HTTP: without its certificate, nginx rejects
+	// the site and the release is undone. A site restored after destroy starts on HTTP then.
+	r.tls = st.SSLEnabled
+	if r.tls && st.Status != StatusActive {
+		status, err := r.d.Proxy.Status(ctx, r.s.proxySite(0, false))
+		if err != nil {
+			return err
+		}
+		r.tls = status.CertExists
+	}
+	r.cutting = true
+	if err := r.d.Proxy.ApplySite(ctx, r.s.proxySite(port, r.tls)); err != nil {
 		return err
 	}
-	tls := st.SSLEnabled && status.CertExists
-	site := r.s.proxySite(port, tls)
-	domainsChanged := !slices.Equal(st.DomainAliases, cfg.DomainAliases) || st.RedirectAliases != cfg.RedirectAliases
-	if !status.SiteConfigured || st.Status != StatusActive || domainsChanged {
-		err = r.d.Proxy.ApplySite(ctx, site)
-	} else {
-		err = r.d.Proxy.SwitchUpstream(ctx, site)
-	}
-	if err != nil {
-		return err
-	}
-	r.switched = true
-	st.SSLEnabled = tls
 	con.Successf("Traffic moved to %s (%s)", r.slot, r.image)
+	if r.tls && !r.opts.SetupSSL && !slices.Equal(st.DomainAliases, cfg.DomainAliases) {
+		con.Warnf("The domain aliases changed, but the certificate still has the old ones: run `local-deploy ssl`")
+	}
 	return nil
 }
 
-// commit makes the release the live one by recording it in state.json, written
-// atomically. This is the point of no return; followUp then promotes the files.
+// commit makes the release the live one by recording it in state.json. This is the point
+// of no return; followUp then promotes the files.
 func (r *release) commit(ctx context.Context) error {
 	cfg, st := r.s.Config, r.state
+	for _, name := range st.Sidecars {
+		if !slices.Contains(r.compose.SidecarServices, name) && !slices.Contains(r.compose.BackingServices, name) {
+			r.dropped = append(r.dropped, name)
+		}
+	}
 	next := *st
 	next.Status = StatusActive
+	next.ContainerPort, next.SSLEnabled = cfg.ContainerPort, r.tls
 	next.DomainAliases, next.RedirectAliases = cfg.DomainAliases, cfg.RedirectAliases
 	next.PreviousSlot, next.PreviousImage = st.ActiveSlot, st.ActiveImage
 	next.ActiveSlot, next.ActiveImage = r.slot, r.image
 	next.PreviousRelease, next.Release = st.Release, &Release{Origin: r.d.Origin, DeployedAt: r.d.Now().UTC()}
 	next.Sidecars = r.compose.SidecarServices
-	if err := SaveState(ctx, r.d.Host, r.s.dir(), &next); err != nil {
+	if err := commitState(ctx, r.d.Host, r.s.dir(), &next); err != nil {
 		return err
 	}
 	*st = next
 	return nil
 }
 
-// abort undoes a release that failed before its commit: it moves traffic back if it had
-// moved, shows the new slot's last logs, removes the slot and the staged files, and
+// abort undoes a release that failed before its commit: it moves traffic back if it may
+// have moved, shows the new slot's last logs, removes the slot and the staged files, and
 // returns cause marked ErrRelease. The live release, its files and state.json are as before.
 func (r *release) abort(ctx context.Context, cause error) error {
 	ctx = context.WithoutCancel(ctx) // clean up even after Ctrl-C
 	con, h, siteDir := r.d.Console, r.d.Host, r.s.dir()
-	if r.switched {
-		if old := r.state.ActivePort(); old > 0 {
-			con.Warnf("Moving traffic back to %s (port %d)", r.state.ActiveSlot, old)
-			if err := r.d.Proxy.SwitchUpstream(ctx, r.s.proxySite(old, r.state.SSLEnabled)); err != nil {
-				con.Errorf("Could not move traffic back: %v", err)
-			}
+	if err := r.lock.Err(); err != nil {
+		// Another operation may have the lock by now, and be using the same slot and files.
+		con.Warnf("%s and the staged files are left as they are (%v); the next deploy replaces them", r.slot.Service(), err)
+		return mark(ErrRelease, cause)
+	}
+	remove := true
+	if old := r.state.ActivePort(); r.cutting && old > 0 {
+		con.Warnf("Making sure traffic goes to %s (port %d)", r.state.ActiveSlot, old)
+		if err := r.d.Proxy.SwitchUpstream(ctx, r.s.proxySite(old, r.state.SSLEnabled)); err != nil {
+			con.Errorf("Could not move traffic back: %v", err)
+			con.Warnf("%s is left running, because nginx may still send traffic to it; the next deploy replaces it", r.slot.Service())
+			remove = false
 		}
 	}
 	slotCompose := releaseCompose(siteDir, r.image, string(r.slot))
 	if out, err := h.Run(ctx, slotCompose.String("logs", "--tail", "100", r.slot.Service())+" 2>&1"); err == nil && strings.TrimSpace(out) != "" {
 		con.Errorf("Last logs of %s:\n%s", r.slot.Service(), strings.TrimSpace(out))
 	}
-	_, _ = h.Run(ctx, slotCompose.String("rm", "-sf", r.slot.Service())+" >/dev/null 2>&1")
+	if remove {
+		_, _ = h.Run(ctx, slotCompose.String("rm", "-sf", r.slot.Service())+" >/dev/null 2>&1")
+	}
 	removeStaged(ctx, h, siteDir)
 	return mark(ErrRelease, cause)
 }
@@ -414,26 +495,22 @@ func promoteCmd(siteDir string) string {
 func (r *release) followUp(ctx context.Context) error {
 	con, cfg, st, h := r.d.Console, r.s.Config, r.state, r.d.Host
 	siteDir := r.s.dir()
-	var failed []string
-	retryOnHost := func(what, cmd string, err error) {
-		con.Warnf("%s failed: %v", what, err)
-		failed = append(failed, fmt.Sprintf("%s: ssh -p %d %s@%s %s", what, cfg.Port, cfg.User, cfg.Host, quote(cmd)))
-	}
+	after := followUps{d: r.d, cfg: cfg}
 
 	appendHistory(ctx, r.d, siteDir, HistoryEntry{Time: st.Release.DeployedAt, Action: "deploy", Image: r.image, Slot: r.slot, Origin: r.d.Origin})
-	promote := promoteCmd(siteDir)
-	_, promoteErr := h.Run(ctx, promote)
-	if promoteErr != nil {
-		retryOnHost("promoting shared/.env and docker-compose.yml", promote, promoteErr)
-	}
+	promoted := after.run(ctx, "promoting shared/.env and docker-compose.yml", promoteCmd(siteDir))
 	if len(st.Sidecars) > 0 {
 		con.Stepf("Updating sidecars: %s", strings.Join(st.Sidecars, ", "))
-		cmd := siteCompose(siteDir, r.image, "sidecars").String("up", "-d")
-		if promoteErr != nil { // the sidecars would start with the previous files
-			failed = append(failed, fmt.Sprintf("updating sidecars, after promoting: ssh -p %d %s@%s %s", cfg.Port, cfg.User, cfg.Host, quote(cmd)))
-		} else if _, err := h.Run(ctx, cmd); err != nil {
-			retryOnHost("updating sidecars", cmd, err)
+		cmd := sidecarsCmd(siteDir, r.image, st.Sidecars)
+		if promoted {
+			after.run(ctx, "updating sidecars", cmd)
+		} else { // the sidecars would start with the previous files
+			after.failed = append(after.failed, "updating sidecars, after promoting: "+onHost(cfg, cmd))
 		}
+	}
+	if len(r.dropped) > 0 {
+		con.Stepf("Removing sidecars that are no longer in the compose file: %s", strings.Join(r.dropped, ", "))
+		after.run(ctx, "removing sidecars", removeServicesCmd(cfg.SanitizedDomain, r.dropped))
 	}
 	if old := st.PreviousSlot; old != "" && old != r.slot {
 		oldCompose := siteCompose(siteDir, st.PreviousImage, string(old))
@@ -444,9 +521,7 @@ func (r *release) followUp(ctx context.Context) error {
 		} else {
 			con.Stepf("Removing %s", old.Service())
 		}
-		if _, err := h.Run(ctx, cmd); err != nil {
-			retryOnHost("retiring "+old.Service(), cmd, err)
-		}
+		after.run(ctx, "retiring "+old.Service(), cmd)
 	}
 	if err := pruneImages(ctx, h, cfg, st.ActiveImage, st.PreviousImage); err != nil {
 		con.Warnf("Removing old images failed (the next deploy retries): %v", err)
@@ -454,16 +529,46 @@ func (r *release) followUp(ctx context.Context) error {
 	if r.opts.SetupSSL {
 		if err := enableTLS(ctx, r.d, r.s, st); err != nil {
 			con.Warnf("Enabling HTTPS failed: %v", err)
-			failed = append(failed, "enabling HTTPS: local-deploy ssl")
+			after.failed = append(after.failed, "enabling HTTPS: local-deploy ssl")
 		}
 	}
-
-	if len(failed) > 0 {
-		return ui.WithHint(fmt.Errorf("%s is live on %s (%s), but %d follow-up step(s) failed: %w", cfg.Domain, r.slot, r.image, len(failed), ErrFollowUp),
-			"retry them with:\n  "+strings.Join(failed, "\n  "))
+	if err := after.err(r.slot, r.image); err != nil {
+		return err
 	}
 	con.Successf("%s is live on %s (%s)", cfg.Domain, r.slot, r.image)
 	return nil
+}
+
+// followUps collects the steps that failed after a release went live, each with a command
+// to retry it.
+type followUps struct {
+	d      Deps
+	cfg    *config.Config
+	failed []string
+}
+
+// run runs cmd on the host and reports whether it succeeded.
+func (f *followUps) run(ctx context.Context, what, cmd string) bool {
+	if _, err := f.d.Host.Run(ctx, cmd); err != nil {
+		f.d.Console.Warnf("%s failed: %v", what, err)
+		f.failed = append(f.failed, what+": "+onHost(f.cfg, cmd))
+		return false
+	}
+	return true
+}
+
+// err is an ErrFollowUp whose hint lists the failed steps, or nil if none failed.
+func (f *followUps) err(slot Slot, image string) error {
+	if len(f.failed) == 0 {
+		return nil
+	}
+	return ui.WithHint(fmt.Errorf("%s is live on %s (%s), but %d follow-up step(s) failed: %w", f.cfg.Domain, slot, image, len(f.failed), ErrFollowUp),
+		"retry them with:\n  "+strings.Join(f.failed, "\n  "))
+}
+
+// onHost is the ssh command line that runs cmd on the site's host.
+func onHost(cfg *config.Config, cmd string) string {
+	return fmt.Sprintf("ssh -p %d %s@%s %s", cfg.Port, cfg.User, cfg.Host, quote(cmd))
 }
 
 // mergeSharedEnv merges the env file's app variables into the host's shared/.env, without

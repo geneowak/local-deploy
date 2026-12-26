@@ -62,7 +62,7 @@ func rollbackSite(t *testing.T, app string, e *env) deploy.Site {
 	st.PreviousSlot, st.PreviousImage = deploy.Blue, s.Config.SanitizedDomain+"-app:v1"
 	st.Sidecars = []string{"worker"}
 	mustSaveState(t, e.host, s, st)
-	e.proxy.siteExists, e.proxy.active = true, true
+	e.proxy.siteExists, e.proxy.active, e.proxy.live = true, true, 8081
 	return s
 }
 
@@ -100,7 +100,7 @@ func TestRollback_GuardedNeedsTerminalConfirmation(t *testing.T) {
 	}
 	cmds := e.host.allCmds()
 	for _, want := range []string{
-		"APP_IMAGE=api_example_com-app:v1 docker compose --env-file shared/.env --profile sidecars up -d",
+		"APP_IMAGE=api_example_com-app:v1 docker compose --env-file shared/.env --profile sidecars up -d --no-deps worker",
 		"--profile green stop app-green",
 	} {
 		if !strings.Contains(cmds, want) {
@@ -122,6 +122,47 @@ func TestRollback_UnhealthyPreviousReleaseKeepsTraffic(t *testing.T) {
 	}
 	if st := mustLoadState(t, e.host, s); st.ActiveSlot != deploy.Green || len(e.proxy.switched) != 0 {
 		t.Fatalf("an unhealthy rollback changed the live release: %+v", st)
+	}
+}
+
+// The previous release is recorded as soon as traffic moved: a sidecar that fails to start
+// must not leave state.json naming the other slot, which the next deploy would replace.
+func TestRollback_SidecarFailureKeepsStateTrue(t *testing.T) {
+	e := newEnv()
+	s := rollbackSite(t, "spa", e)
+	e.host.serveHealth(t, http.StatusOK)
+	e.host.failOn = "--profile sidecars up -d"
+	decision, _ := deploy.EvaluateRollback(s.Driver, false, true)
+	st, err := deploy.Rollback(t.Context(), e.deps(""), s, decision)
+	if !errors.Is(err, deploy.ErrFollowUp) || !strings.Contains(ui.Hint(err), "up -d --no-deps worker") || st == nil {
+		t.Fatalf("Rollback = %+v, %v (hint %q), want ErrFollowUp", st, err, ui.Hint(err))
+	}
+	if st := mustLoadState(t, e.host, s); st.ActiveSlot != deploy.Blue || e.proxy.live != 8080 {
+		t.Fatalf("state says %s, traffic is on port %d", st.ActiveSlot, e.proxy.live)
+	}
+}
+
+func TestRollback_FailuresMoveTrafficBack(t *testing.T) {
+	for name, breakIt := range map[string]func(*env){
+		"lost reply while switching": func(e *env) { e.proxy.lostReply = true },
+		"state.json not saved":       func(e *env) { e.host.failWrite = "/state.json" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv()
+			s := rollbackSite(t, "spa", e)
+			e.host.serveHealth(t, http.StatusOK)
+			breakIt(e)
+			decision, _ := deploy.EvaluateRollback(s.Driver, false, true)
+			if _, err := deploy.Rollback(t.Context(), e.deps(""), s, decision); !errors.Is(err, deploy.ErrRelease) {
+				t.Fatalf("Rollback = %v, want ErrRelease", err)
+			}
+			if st := mustLoadState(t, e.host, s); st.ActiveSlot != deploy.Green || e.proxy.live != 8081 {
+				t.Fatalf("state says %s, traffic is on port %d", st.ActiveSlot, e.proxy.live)
+			}
+			if cmds := e.host.allCmds(); !strings.Contains(cmds, "stop app-blue") || strings.Contains(cmds, "stop app-green") {
+				t.Fatalf("want only app-blue stopped:\n%s", cmds)
+			}
+		})
 	}
 }
 

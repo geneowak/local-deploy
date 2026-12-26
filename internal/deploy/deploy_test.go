@@ -88,7 +88,7 @@ func TestLifecycle(t *testing.T) {
 		"APP_IMAGE=example_com-app:20261113-100000 docker compose -f docker-compose.release.yml --env-file shared/.env.next --profile blue up -d --no-deps --force-recreate app-blue",
 		"exec -T app-blue sh -c 'php artisan config:cache'",
 		// Sidecars follow the live files, written at commit.
-		"APP_IMAGE=example_com-app:20261113-100000 docker compose --env-file shared/.env --profile sidecars up -d",
+		"APP_IMAGE=example_com-app:20261113-100000 docker compose --env-file shared/.env --profile sidecars up -d --no-deps queue",
 	} {
 		if !strings.Contains(cmds, want) {
 			t.Errorf("deploy 1 did not run %q", want)
@@ -112,8 +112,8 @@ func TestLifecycle(t *testing.T) {
 	if st := mustLoadState(t, e.host, s); st.ActiveSlot != deploy.Blue || st.ActiveImage != st1.ActiveImage {
 		t.Fatalf("a failed deploy changed the live release: %+v", st)
 	}
-	if len(e.proxy.switched) != 0 || !strings.Contains(e.out.String(), "simulated boot failure") {
-		t.Fatalf("failed deploy: switched=%d, logs shown=%v", len(e.proxy.switched), strings.Contains(e.out.String(), "simulated boot failure"))
+	if e.proxy.live != 8080 || !strings.Contains(e.out.String(), "simulated boot failure") {
+		t.Fatalf("failed deploy: traffic on port %d, logs shown=%v", e.proxy.live, strings.Contains(e.out.String(), "simulated boot failure"))
 	}
 	if !strings.Contains(e.host.allCmds(), "rm -sf app-green") || e.host.locks != 0 {
 		t.Fatalf("failed deploy did not remove app-green or kept the lock (%d)", e.host.locks)
@@ -127,8 +127,8 @@ func TestLifecycle(t *testing.T) {
 		t.Fatalf("Deploy 3: %v", err)
 	}
 	st3 := mustLoadState(t, e.host, s)
-	if st3.ActiveSlot != deploy.Green || st3.PreviousSlot != deploy.Blue || len(e.proxy.switched) != 1 || e.proxy.switched[0].Port != 8081 {
-		t.Fatalf("deploy 3: state %+v, switched %+v", st3, e.proxy.switched)
+	if st3.ActiveSlot != deploy.Green || st3.PreviousSlot != deploy.Blue || e.proxy.live != 8081 {
+		t.Fatalf("deploy 3: state %+v, traffic on port %d", st3, e.proxy.live)
 	}
 	if !strings.Contains(e.host.allCmds(), "--profile blue rm -sf app-blue") {
 		t.Fatal("deploy 3 kept app-blue although rollback is impossible")
@@ -234,8 +234,8 @@ func TestDeploy_RefusesEnvFilesInBuildContext(t *testing.T) {
 	}
 }
 
-// A deploy whose lock was lost (for example a dropped connection) must not switch traffic.
-func TestDeploy_LostLockStopsBeforeCutover(t *testing.T) {
+// Without its lock, a deploy must not touch anything that another operation may be using.
+func TestDeploy_LostLockStops(t *testing.T) {
 	s := scaffoldSite(t, "spa")
 	e := newEnv()
 	initSite(t, e, s)
@@ -247,6 +247,9 @@ func TestDeploy_LostLockStopsBeforeCutover(t *testing.T) {
 	}
 	if len(e.proxy.switched)+len(e.proxy.applied) != 0 {
 		t.Fatal("traffic moved without the lock")
+	}
+	if cmds := e.host.allCmds(); strings.Contains(cmds, "app-blue") || len(e.host.files) != 1 {
+		t.Fatalf("the slot or the site's files were touched without the lock:\n%s", cmds)
 	}
 	if e.host.locks != 0 {
 		t.Fatal("the lock was not released")

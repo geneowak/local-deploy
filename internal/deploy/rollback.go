@@ -57,9 +57,12 @@ func EvaluateRollback(d *driver.Driver, disabled, force bool) (RollbackDecision,
 }
 
 // Rollback moves traffic back to the previous release, which is still in the other slot.
-// It starts that slot, waits until it is healthy, switches nginx, and points sidecars at
-// the previous image. decision must come from EvaluateRollback. It returns the site's state
-// afterwards.
+// It starts that slot, waits until it is healthy, switches nginx and records it in
+// state.json. Until then a failure is undone (ErrRelease). Then it points sidecars at the
+// previous image and stops the other slot; failures there are reported with commands to
+// retry them (ErrFollowUp). decision must come from EvaluateRollback.
+//
+// Once the previous release is live, it returns the site's state, also with ErrFollowUp.
 func Rollback(ctx context.Context, d Deps, s Site, decision RollbackDecision) (*State, error) {
 	con, cfg, h := d.Console, s.Config, d.Host
 	if !decision.evaluated {
@@ -99,44 +102,66 @@ func Rollback(ctx context.Context, d Deps, s Site, decision RollbackDecision) (*
 		return nil, mark(ErrPreflight, ui.WithHint(fmt.Errorf("%s has no previous release", cfg.Domain), "deploy forward instead"))
 	}
 
+	if err := repairTraffic(ctx, d, s, st); err != nil {
+		return nil, mark(ErrPreflight, err)
+	}
+
 	slot, image := st.PreviousSlot, st.PreviousImage
 	port := st.Port(slot)
 	slotCompose := siteCompose(siteDir, image, string(slot))
+	stop := func() {
+		_, _ = h.Run(context.WithoutCancel(ctx), slotCompose.String("stop", slot.Service())+" >/dev/null 2>&1")
+	}
 
 	con.Stepf("Starting %s (%s) on 127.0.0.1:%d", slot.Service(), image, port)
 	if _, err := h.Run(ctx, slotCompose.String("up", "-d", "--no-deps", slot.Service())); err != nil {
-		return nil, fmt.Errorf("start %s: %w", slot.Service(), err)
+		stop()
+		return nil, mark(ErrRelease, fmt.Errorf("start %s: %w", slot.Service(), err))
 	}
-	latency, err := PollHealth(ctx, h.DialTCP, healthOptions(cfg, port))
+	probe := healthOptions(cfg, port)
+	probe.Alive = slotAlive(h, slotCompose, slot)
+	latency, err := PollHealth(ctx, h.DialTCP, probe)
 	if err != nil {
-		_, _ = h.Run(context.WithoutCancel(ctx), slotCompose.String("stop", slot.Service())+" >/dev/null 2>&1")
+		stop()
 		return nil, mark(ErrRelease, fmt.Errorf("the previous release is unhealthy; traffic was not moved: %w", err))
 	}
 	con.Successf("%s is healthy (%s)", slot.Service(), latency.Round(time.Millisecond))
+	if err := held.Err(); err != nil {
+		return nil, mark(ErrRelease, err)
+	}
 
 	con.Stepf("Moving traffic back to %s (port %d)", slot, port)
-	if err := d.Proxy.SwitchUpstream(ctx, s.proxySite(port, st.SSLEnabled)); err != nil {
-		return nil, err
+	next := *st
+	next.ActiveSlot, next.ActiveImage = slot, image
+	next.PreviousSlot, next.PreviousImage = st.ActiveSlot, st.ActiveImage
+	next.Release, next.PreviousRelease = st.PreviousRelease, st.Release
+	err = d.Proxy.SwitchUpstream(ctx, s.proxySite(port, st.SSLEnabled))
+	if err == nil {
+		err = commitState(ctx, h, siteDir, &next)
 	}
-
-	if len(st.Sidecars) > 0 {
-		con.Stepf("Moving sidecars back to %s", image)
-		if _, err := h.Run(ctx, siteCompose(siteDir, image, "sidecars").String("up", "-d")); err != nil {
-			return nil, fmt.Errorf("update sidecars: %w", err)
+	if err != nil {
+		// A failed switch may still have taken effect, so traffic goes back in any case.
+		if undo := d.Proxy.SwitchUpstream(context.WithoutCancel(ctx), s.proxySite(st.ActivePort(), st.SSLEnabled)); undo != nil {
+			con.Errorf("Could not move traffic back to %s: %v", st.ActiveSlot, undo)
+			con.Warnf("%s is left running, because nginx may still send traffic to it", slot.Service())
+		} else {
+			stop()
 		}
+		return nil, mark(ErrRelease, err)
 	}
 
-	outSlot, outImage := st.ActiveSlot, st.ActiveImage
-	st.ActiveSlot, st.ActiveImage = slot, image
-	st.PreviousSlot, st.PreviousImage = outSlot, outImage
-	st.Release, st.PreviousRelease = st.PreviousRelease, st.Release
-	if err := SaveState(ctx, h, siteDir, st); err != nil {
-		return nil, err
-	}
 	appendHistory(ctx, d, siteDir, HistoryEntry{Time: d.Now().UTC(), Action: "rollback", Image: image, Slot: slot, Origin: runBy(d.Origin)})
-	if outSlot != "" && outSlot != slot {
-		_, _ = h.Run(ctx, siteCompose(siteDir, outImage, string(outSlot)).String("stop", outSlot.Service())+" >/dev/null 2>&1")
+	after := followUps{d: d, cfg: cfg}
+	if len(next.Sidecars) > 0 {
+		con.Stepf("Moving sidecars back to %s", image)
+		after.run(ctx, "updating sidecars", sidecarsCmd(siteDir, image, next.Sidecars))
+	}
+	if out := next.PreviousSlot; out != "" && out != slot {
+		after.run(ctx, "stopping "+out.Service(), siteCompose(siteDir, next.PreviousImage, string(out)).String("stop", out.Service()))
+	}
+	if err := after.err(slot, image); err != nil {
+		return &next, err
 	}
 	con.Successf("%s is serving %s on %s again", cfg.Domain, image, slot)
-	return st, nil
+	return &next, nil
 }

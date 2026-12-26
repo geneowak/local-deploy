@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -55,7 +55,8 @@ func StreamImage(ctx context.Context, src Exporter, host Runner, tag string, pro
 	var stdout, stderr bytes.Buffer
 	loadErr := host.RunStreaming(ctx, "docker load", pr, &stdout, &stderr)
 	_ = pr.Close()
-	if err := <-compressErr; err != nil {
+	// ErrClosedPipe only says that the host stopped reading; loadErr says why.
+	if err := <-compressErr; err != nil && !errors.Is(err, io.ErrClosedPipe) {
 		return err
 	}
 	if loadErr != nil {
@@ -68,13 +69,18 @@ func StreamImage(ctx context.Context, src Exporter, host Runner, tag string, pro
 	return nil
 }
 
+// uploadAttempts and retryDelay bound how long TransferImageFile keeps trying to finish an
+// upload: long enough for a network that drops for a minute.
+const (
+	uploadAttempts = 6
+	retryDelay     = 10 * time.Second
+)
+
 // TransferImageFile writes `docker save | gzip` to a local temporary file, uploads it to
-// remotePath (resuming from the remote file's size after a dropped connection, up to
-// attempts tries), runs `docker load -i` on the host, and removes both temporary files.
-func TransferImageFile(ctx context.Context, src Exporter, host Runner, tag, remotePath string, attempts int, progress Progress) error {
-	if attempts < 1 {
-		attempts = 3
-	}
+// remotePath, runs `docker load -i` on the host, and removes both temporary files. When
+// the upload is cut off, it calls reconnect, which must make host usable again, and resumes
+// from the remote file's size.
+func TransferImageFile(ctx context.Context, src Exporter, host Runner, tag, remotePath string, reconnect func(context.Context) error, progress Progress) error {
 	local, size, err := writeCompressedImage(ctx, src, tag)
 	if err != nil {
 		return err
@@ -84,25 +90,38 @@ func TransferImageFile(ctx context.Context, src Exporter, host Runner, tag, remo
 		_, _ = host.Run(context.WithoutCancel(ctx), "rm -f "+quote(remotePath))
 	}()
 
-	if _, err := host.Run(ctx, "mkdir -p "+quote(path.Dir(remotePath))); err != nil {
-		return fmt.Errorf("prepare remote upload directory: %w", err)
+	// A killed deploy may have left part of another image, which must not be resumed.
+	if _, err := host.Run(ctx, "rm -f "+quote(remotePath)); err != nil {
+		return fmt.Errorf("prepare the upload: %w", err)
 	}
+	if err := upload(ctx, host, local, remotePath, size, reconnect, progress); err != nil {
+		return err
+	}
+	if _, err := host.Run(ctx, "docker load -i "+quote(remotePath)); err != nil {
+		return fmt.Errorf("remote docker load: %w", err)
+	}
+	return nil
+}
 
-	var lastErr error
-	for range attempts {
-		lastErr = uploadFrom(ctx, host, local, remotePath, size, progress)
-		if lastErr == nil {
-			break
+// upload sends the local file to remotePath, reconnecting and resuming when it is cut off.
+func upload(ctx context.Context, host Runner, local, remotePath string, size int64, reconnect func(context.Context) error, progress Progress) error {
+	err := uploadFrom(ctx, host, local, remotePath, size, progress)
+	for attempt := 1; err != nil && attempt < uploadAttempts; attempt++ {
+		if attempt > 1 { // the first retry is immediate
+			select {
+			case <-ctx.Done():
+			case <-time.After(retryDelay):
+			}
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if err = reconnect(ctx); err == nil {
+			err = uploadFrom(ctx, host, local, remotePath, size, progress)
+		}
 	}
-	if lastErr != nil {
-		return fmt.Errorf("upload image after %d attempt(s): %w", attempts, lastErr)
-	}
-	if _, err := host.Run(ctx, "docker load -i "+quote(remotePath)); err != nil {
-		return fmt.Errorf("remote docker load: %w", err)
+	if err != nil {
+		return fmt.Errorf("upload image after %d attempts: %w", uploadAttempts, err)
 	}
 	return nil
 }
@@ -112,12 +131,6 @@ func uploadFrom(ctx context.Context, host Runner, local, remotePath string, size
 	offset, err := remoteSize(ctx, host, remotePath)
 	if err != nil {
 		return err
-	}
-	if offset > size { // Leftover from a different image; start over.
-		if _, err := host.Run(ctx, "rm -f "+quote(remotePath)); err != nil {
-			return fmt.Errorf("reset remote archive: %w", err)
-		}
-		offset = 0
 	}
 	if offset < size {
 		f, err := os.Open(local)

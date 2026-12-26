@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 )
@@ -61,6 +62,24 @@ func (c composeCmd) String(args ...string) string {
 		b.WriteString(" " + word(a))
 	}
 	return b.String()
+}
+
+// sidecarsCmd moves the sidecars to image. It names them and passes --no-deps, because a
+// plain `up` also recreates every backing service whose configuration changed, which only
+// --recreate-backing may do.
+func sidecarsCmd(siteDir, image string, sidecars []string) string {
+	args := append([]string{"up", "-d", "--no-deps"}, sidecars...)
+	return siteCompose(siteDir, image, "sidecars").String(args...)
+}
+
+// removeServicesCmd stops and removes the containers of services that are no longer in the
+// compose file. It finds them by label, as compose does not know them any more.
+func removeServicesCmd(project string, services []string) string {
+	var list []string
+	for _, s := range services {
+		list = append(list, fmt.Sprintf("docker ps -aq --filter label=com.docker.compose.project=%s --filter label=com.docker.compose.service=%s", word(project), word(s)))
+	}
+	return fmt.Sprintf(`ids=$(%s) && if [ -n "$ids" ]; then docker stop $ids && docker rm $ids; fi`, strings.Join(list, " && "))
 }
 
 var plainWord = regexp.MustCompile(`^[A-Za-z0-9_./:=@%+-]+$`)

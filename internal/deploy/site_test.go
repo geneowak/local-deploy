@@ -88,7 +88,9 @@ func quoteWord(s string) string { return "'" + s + "'" }
 func TestInit_KeepsLivePorts(t *testing.T) {
 	s := scaffoldSite(t, "spa")
 	e := newEnv()
-	mustSaveState(t, e.host, s, activeState(s))
+	live := activeState(s)
+	live.Release = &deploy.Release{Origin: deploy.Origin{Commit: "1a2b3c4d"}}
+	mustSaveState(t, e.host, s, live)
 	s.Config.BluePort, s.Config.GreenPort = 9000, 9001
 	err := deploy.Init(t.Context(), e.deps(""), s, deploy.InitOptions{Force: true})
 	if err == nil || !strings.Contains(err.Error(), "cannot change") {
@@ -99,7 +101,7 @@ func TestInit_KeepsLivePorts(t *testing.T) {
 	if err := deploy.Init(t.Context(), e.deps(""), s, deploy.InitOptions{Force: true}); err != nil {
 		t.Fatalf("re-running Init: %v", err)
 	}
-	if st := mustLoadState(t, e.host, s); st.Status != deploy.StatusActive || st.ActiveSlot != deploy.Blue {
+	if st := mustLoadState(t, e.host, s); st.Status != deploy.StatusActive || st.ActiveSlot != deploy.Blue || st.Release == nil || st.Release.Commit != "1a2b3c4d" {
 		t.Fatalf("re-running init lost the live release: %+v", st)
 	}
 	// The host's DEPLOY_PATH belongs to the local-deploy group, set up before the reconnect.
