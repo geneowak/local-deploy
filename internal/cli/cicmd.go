@@ -286,8 +286,15 @@ func (inv *invocation) writeWorkflow(s deploy.Site, setup ci.Setup, ready *deplo
 func (inv *invocation) applySecrets(ctx context.Context, d deploy.Deps, setup ci.Setup, force bool) error {
 	var cmds []ci.Command
 	if setup.Provider == ci.GitHub && setup.Scope == ci.ScopeEnvironment {
-		cmds = append(cmds, setup.CreateEnvironmentCommand())
+		find, create := setup.EnvironmentCommands()
+		if out, err := inv.Exec(ctx, find.Name, find.Args, nil); err != nil {
+			if !strings.Contains(string(out), "HTTP 404") {
+				return fmt.Errorf("look up the GitHub Environment %q: %w%s", setup.Env, err, details(out))
+			}
+			cmds = append(cmds, create)
+		}
 	}
+	createEnvironment := len(cmds) > 0
 	for _, sec := range setup.Secrets() {
 		cmds = append(cmds, setup.SetCommand(sec))
 	}
@@ -298,8 +305,8 @@ func (inv *invocation) applySecrets(ctx context.Context, d deploy.Deps, setup ci
 	if err := deploy.Confirm(d, force, "Run these commands? Secret values go over stdin.\n"+strings.Join(lines, "\n")+"\n"); err != nil {
 		return err
 	}
-	if setup.Provider == ci.GitHub && setup.Scope == ci.ScopeEnvironment {
-		c := setup.CreateEnvironmentCommand()
+	if createEnvironment {
+		c := cmds[0]
 		if out, err := inv.Exec(ctx, c.Name, c.Args, nil); err != nil {
 			return fmt.Errorf("create the GitHub Environment %q: %w%s", setup.Env, err, details(out))
 		}
@@ -328,7 +335,8 @@ func details(out []byte) string {
 // key is shown.
 func (inv *invocation) printSecrets(setup ci.Setup) {
 	w := inv.Out
-	where := "as GitLab CI/CD variables (Settings > CI/CD > Variables), protected and scoped to the environment " + strconv.Quote(setup.Env)
+	where := "as GitLab CI/CD variables (Settings > CI/CD > Variables), protected and scoped to the environment " + strconv.Quote(setup.Env) +
+		".\nTurn off \"Expand variable reference\" for each, or GitLab changes every value that has a $"
 	if setup.Provider == ci.GitHub {
 		where = "as repository secrets (Settings > Secrets and variables > Actions)"
 		if setup.Scope == ci.ScopeEnvironment {

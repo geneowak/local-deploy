@@ -102,7 +102,8 @@ func (c Command) String() string { return c.Name + " " + strings.Join(c.Args, " 
 // SetCommand returns the command that stores sec, reading its value from stdin.
 func (s Setup) SetCommand(sec Secret) Command {
 	if s.Provider == GitLab {
-		args := []string{"variable", "set", sec.Name, "--scope", s.Env, "--protected"}
+		// --raw: GitLab would otherwise expand every $ in the value.
+		args := []string{"variable", "set", sec.Name, "--scope", s.Env, "--protected", "--raw"}
 		if sec.File {
 			args = append(args, "--type", "file")
 		}
@@ -129,10 +130,13 @@ func (s Setup) UpdateCommand(sec Secret) (Command, bool) {
 	return c, true
 }
 
-// CreateEnvironmentCommand returns the gh command that creates the GitHub Environment, which
-// GitHub refuses for private repositories on the Free plan.
-func (s Setup) CreateEnvironmentCommand() Command {
-	return Command{Name: "gh", Args: []string{"api", "--silent", "-X", "PUT", fmt.Sprintf("repos/{owner}/{repo}/environments/%s", s.Env)}}
+// EnvironmentCommands returns the gh commands that look up and create the GitHub Environment.
+// Creating one that exists could reset its reviewers and branch rules, so look first. GitHub
+// refuses to create one for private repositories on the Free plan.
+func (s Setup) EnvironmentCommands() (find, create Command) {
+	url := fmt.Sprintf("repos/{owner}/{repo}/environments/%s", s.Env)
+	return Command{Name: "gh", Args: []string{"api", "--silent", url}},
+		Command{Name: "gh", Args: []string{"api", "--silent", "-X", "PUT", url}}
 }
 
 // RepositoryScopeCaveats are printed whenever repository-scoped secrets are chosen.

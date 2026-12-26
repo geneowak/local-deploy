@@ -99,15 +99,15 @@ func TestSecrets(t *testing.T) {
 		cmds = append(cmds, setup.SetCommand(s).String())
 	}
 	wantCmds := []string{
-		"glab variable set DEPLOY_CONFIG --scope eu-west --protected --type file",
-		"glab variable set DEPLOY_SSH_KEY_FILE --scope eu-west --protected --type file",
-		"glab variable set DEPLOY_SSH_KNOWN_HOSTS_FILE --scope eu-west --protected --type file",
-		"glab variable set DEPLOY_SUDO_PASSWORD --scope eu-west --protected --masked",
+		"glab variable set DEPLOY_CONFIG --scope eu-west --protected --raw --type file",
+		"glab variable set DEPLOY_SSH_KEY_FILE --scope eu-west --protected --raw --type file",
+		"glab variable set DEPLOY_SSH_KNOWN_HOSTS_FILE --scope eu-west --protected --raw --type file",
+		"glab variable set DEPLOY_SUDO_PASSWORD --scope eu-west --protected --raw --masked",
 	}
 	if !slices.Equal(cmds, wantCmds) {
 		t.Fatalf("GitLab commands:\n%s", strings.Join(cmds, "\n"))
 	}
-	if c, ok := setup.UpdateCommand(setup.KeySecret()); !ok || c.String() != "glab variable update DEPLOY_SSH_KEY_FILE --scope eu-west --protected --type file" {
+	if c, ok := setup.UpdateCommand(setup.KeySecret()); !ok || c.String() != "glab variable update DEPLOY_SSH_KEY_FILE --scope eu-west --protected --raw --type file" {
 		t.Fatalf("GitLab update: %q", c)
 	}
 }

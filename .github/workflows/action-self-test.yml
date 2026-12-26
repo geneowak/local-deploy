@@ -101,7 +101,9 @@ jobs:
         with:
           binary: ${{ runner.temp }}/local-deploy
           config: ${{ steps.ci.outputs.DEPLOY_CONFIG }}
-          args: deploy --force
+          args: | # over two lines, to test that both are read
+            deploy
+            --force
           working-directory: ${{ env.SITE }}
         env:
           DEPLOY_SSH_KEY: ${{ steps.ci.outputs.DEPLOY_SSH_KEY }}

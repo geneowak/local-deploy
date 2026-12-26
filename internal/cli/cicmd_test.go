@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -147,14 +148,46 @@ func TestCISetup_GitLabApplyJSON(t *testing.T) {
 			t.Fatalf("a secret is in a command line: %s", c.cmd)
 		}
 	}
-	if stdin["glab variable set DEPLOY_SUDO_PASSWORD --scope production --protected --masked"] != "s3cret" ||
-		!strings.HasPrefix(stdin["glab variable update DEPLOY_SSH_KEY_FILE --scope production --protected --type file"], "-----BEGIN OPENSSH") ||
-		stdin["glab variable set DEPLOY_SSH_KNOWN_HOSTS_FILE --scope production --protected --type file"] != pinnedHost+"\n" {
+	if stdin["glab variable set DEPLOY_SUDO_PASSWORD --scope production --protected --raw --masked"] != "s3cret" ||
+		!strings.HasPrefix(stdin["glab variable update DEPLOY_SSH_KEY_FILE --scope production --protected --raw --type file"], "-----BEGIN OPENSSH") ||
+		stdin["glab variable set DEPLOY_SSH_KNOWN_HOSTS_FILE --scope production --protected --raw --type file"] != pinnedHost+"\n" {
 		t.Fatalf("glab calls: %+v", calls)
 	}
 	wf, err := os.ReadFile(filepath.Join(dir, ".gitlab", "deploy-production.yml"))
 	if err != nil || !strings.Contains(string(wf), "DEPLOY_SUDO_PASSWORD is masked") {
 		t.Fatalf("workflow (%v):\n%s", err, wf)
+	}
+}
+
+// Creating a GitHub Environment that exists could reset its reviewers and branch rules.
+func TestCISetup_KeepsTheGitHubEnvironment(t *testing.T) {
+	const environment = "repos/{owner}/{repo}/environments/production"
+	for _, tc := range []struct {
+		name, lookup string // what gh answers when it fails; "" when the environment exists
+		code         int
+		create       bool
+	}{
+		{"exists", "", exitOK, false},
+		{"missing", "gh: Not Found (HTTP 404)", exitOK, true},
+		{"unknown", "gh: connect: network is unreachable", exitError, false},
+	} {
+		dir, conn := ciProject(t, "")
+		ta := newTestApp(t, dir, "", nil)
+		ta.conn = conn
+		var calls []string
+		ta.Exec = func(_ context.Context, name string, args []string, _ []byte) ([]byte, error) {
+			line := name + " " + strings.Join(args, " ")
+			calls = append(calls, line)
+			if line == "gh api --silent "+environment && tc.lookup != "" {
+				return []byte(tc.lookup), errors.New("exit status 1")
+			}
+			return nil, nil
+		}
+		code := ta.Main(t.Context(), []string{"ci", "setup", "--provider", "github", "--secret-scope", "environment", "--apply", "--force"})
+		created := slices.Contains(calls, "gh api --silent -X PUT "+environment)
+		if code != tc.code || created != tc.create {
+			t.Errorf("%s: exit %d, created %v, calls %q\n%s", tc.name, code, created, calls, ta.err.String())
+		}
 	}
 }
 

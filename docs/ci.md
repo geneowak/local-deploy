@@ -81,7 +81,8 @@ It works in these steps:
    verified against your `~/.ssh/known_hosts`. It never comes from a fresh `ssh-keyscan`, which would
    trust whichever host answers.
 5. **Prints the secrets**, or with `--apply` stores them with `gh secret set` / `glab variable set`
-   after asking. Values go to those commands on stdin, never in their arguments.
+   after asking. Values go to those commands on stdin, never in their arguments. If you store GitLab
+   variables by hand, turn off *Expand variable reference*, or GitLab changes every value with a `$`.
 
 | Secret | Holds |
 | :--- | :--- |
@@ -109,7 +110,8 @@ reads the same names either way: only the workflow's mapping differs.
 
 `auto`, the default, asks `gh` about the repository. It picks `environment` for public repositories,
 and for private ones that already have the environment. Otherwise it picks `repository` and says why.
-With `--apply` and `environment`, a missing environment is created.
+With `--apply` and `environment`, a missing environment is created. An existing one keeps its reviewers
+and branch rules.
 
 ### Option 1: Environment secrets
 
@@ -149,7 +151,7 @@ jobs:
           # DEPLOY_SUDO_PASSWORD: ${{ secrets.DEPLOY_SUDO_PASSWORD }}
 ```
 
-Production deploys on version tags and staging on pushes to `main`. In the environment's settings you
+An environment named `production` or `prod` deploys on version tags, any other on pushes to `main`. In the environment's settings you
 can also restrict which branches and tags may deploy, and require a reviewer's approval (public
 repositories, or Enterprise for private ones). GitHub then releases the secrets only to approved runs.
 
@@ -194,7 +196,7 @@ Know what this gives up. `ci setup` prints these caveats whenever it picks this 
 | :--- | :--- |
 | `version` | The release to install, such as `v0.1.0`. Required. `latest` works but is not reproducible. |
 | `config` | The CI config's content. The Action writes it to a file only the job's user can read, in `$RUNNER_TEMP` outside the checkout, passes it as `--config`, and deletes it afterwards. |
-| `args` | The command line, such as `deploy --force` or `rollback --force`. Split on spaces; quotes are not interpreted. Empty: install only. |
+| `args` | The command line, such as `deploy --force` or `rollback --force`. Split on spaces and line breaks; quotes are not interpreted. Empty: install only. |
 | `working-directory` | The project directory, default `.`. |
 | `verify-signature` | Default `true`: check `checksums.txt` against its keyless cosign signature from this repository's release workflow, before trusting it. |
 

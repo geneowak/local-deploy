@@ -131,7 +131,7 @@ runs:
         CONFIG: ${{ inputs.config }}
       run: |
         set -euo pipefail
-        read -r -a argv <<< "$ARGS"
+        read -r -d '' -a argv <<< "$ARGS" || true # -d '': args may span lines
         if [ -n "$CONFIG" ]; then
           config=$(umask 077 && mktemp "$RUNNER_TEMP/local-deploy-config.XXXXXX")
           trap 'rm -f "$config"' EXIT

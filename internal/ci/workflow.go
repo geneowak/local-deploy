@@ -32,7 +32,7 @@ func (w Workflow) Path() string {
 }
 
 // Production reports whether the environment deploys from tags rather than from main.
-func (w Workflow) Production() bool { return w.Env == "production" }
+func (w Workflow) Production() bool { return w.Env == "production" || w.Env == "prod" }
 
 // Secret returns the stored name of the secret that local-deploy reads as base.
 func (w Workflow) Secret(base string) string { return Setup{Scope: w.Scope, Env: w.Env}.name(base) }
