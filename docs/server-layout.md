@@ -11,6 +11,7 @@ Written by `init`, with full sudo. Nothing here is specific to one site.
 | Path | Owner, mode | What |
 | :--- | :--- | :--- |
 | Docker Engine, the Compose plugin | packages | From Docker's apt repository, if missing. `DEPLOY_USER` joins the `docker` group. |
+| `/etc/docker/daemon.json` | root, 0644 | Only if `init` installs Docker and the file does not exist: rotates container logs (5 files of 10 MB each). |
 | nginx, Certbot | packages | From the distribution, if missing. |
 | `/etc/nginx/sites-enabled/default` | | Removed, so the catch-all below answers unknown names. |
 | `/etc/nginx/conf.d/00-local-deploy.conf` | root, 0644 | Shared settings: the WebSocket `map` (`$local_deploy_connection_upgrade`), and a catch-all `default_server` on ports 80 and 443 that closes connections for unknown host names (444). |
@@ -22,7 +23,7 @@ Written by `init`, with full sudo. Nothing here is specific to one site.
 | `/opt/deployments/` | root:local-deploy, 2775 | The sites' parent directory. The `local-deploy` group, which `DEPLOY_USER` joins, lets it create sites without root. |
 | `/opt/deployments/.ports.lock` | deploy | Lock taken while a site's ports are allocated, so two sites never get the same pair. |
 | `/opt/deployments/.authorized_keys.lock` | deploy | Lock taken while a `ci` command edits `authorized_keys`. |
-| UFW rules | | Only with `DEPLOY_UFW=true` (the default): allow the SSH port, 80 and 443, then enable UFW. |
+| UFW rules | | Only with `DEPLOY_UFW=true` (the default): allow `DEPLOY_PORT`, the port sshd listens on if that differs (port forwarding), 80 and 443, then enable UFW. |
 
 ## Per site: `/opt/deployments/example_com/`
 
@@ -35,7 +36,7 @@ Owned by the deploy user. `init` creates it; `deploy` fills it.
 | `docker-compose.yml` | The compose file the server runs: your `docker-compose.deploy.yml` with `app` split into `app-blue` and `app-green`, each published on `127.0.0.1:<port>`. |
 | `shared/.env` | The app's runtime env, mode 0600 in `shared/` (0700): your env file's non-`DEPLOY_*` keys merged over what was there. `DEPLOY_*` settings and credentials are never written here. |
 | `data/` | Your bind-mounted data, such as `data/storage` (Laravel) or SQLite files. The driver's paths are created with the owner and mode it declares, without a recursive `chown`. |
-| `.deploy.lock` | The site lock: one command changes the site at a time. |
+| `.deploy.lock` | The site lock: one command changes the site at a time. Released when the command ends, or 2 minutes after its connection falls silent. |
 | `shared/.env.next`, `docker-compose.yml.next`, `docker-compose.release.yml` | Only during a deploy: the next release's files. They replace the live ones after the commit, and are removed if the deploy fails. |
 | `.tmp-image.tar.gz` | Only during a deploy with `DEPLOY_TRANSFER_MODE=file`: the image upload, resumable. |
 
@@ -51,7 +52,7 @@ restored if that fails.
 | Path | What |
 | :--- | :--- |
 | `/etc/nginx/conf.d/example_com-upstream.conf` | The upstream: `127.0.0.1:<live slot's port>`. Switching it is the zero-downtime cutover. |
-| `/etc/nginx/sites-available/example_com.conf` | The server blocks, from the driver's templates or your `DEPLOY_NGINX_TEMPLATE_DIR`. |
+| `/etc/nginx/sites-available/example_com.conf` | The server blocks, from the driver's templates or your `DEPLOY_NGINX_TEMPLATE_DIR`. Every deploy writes it again, so edits on the server are lost. |
 | `/etc/nginx/sites-enabled/example_com.conf` | A symlink to the file above. |
 | `/etc/letsencrypt/live/example.com/` | The certificate, from `ssl`. Certbot renews it and reloads nginx afterwards. |
 

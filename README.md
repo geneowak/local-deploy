@@ -70,7 +70,7 @@ merge the app env ────────────────────�
                                                   release command once, e.g. migrations
                                                   start the idle slot, e.g. app-green on 127.0.0.1:8081
 poll http://127.0.0.1:8081/<health> via SSH ────► 200 OK
-                                                  nginx upstream → 8081, nginx -t, reload
+                                                  nginx site and upstream → 8081, nginx -t, reload
                                                   commit: state.json saved,
                                                   .next files become the live ones
                                                   workers move to the new image,
@@ -84,12 +84,17 @@ saving `state.json` fails, `local-deploy` moves traffic back if it had moved, pr
 `state.json` as they were. A slot whose container stops, or restarts more than twice, fails
 at once instead of waiting for the health timeout.
 
+A deploy that is cut off (a killed process, a lost connection) leaves the live release serving too.
+If traffic had just moved, the next deploy first moves it back to the recorded release, then
+continues. The site's lock is released within two minutes.
+
 After the commit the release is live. If renaming the staged files, moving the workers, stopping the
 old slot or `--setup-ssl` fails then, the deploy reports which steps failed with a command to retry each one, and exits non-zero.
 
 Backing services (databases, caches) are started when missing and otherwise left running, so a deploy
 never restarts the database. To apply a changed backing-service configuration, deploy with
-`--recreate-backing`, which recreates the changed ones. [docs/architecture.md](docs/architecture.md)
+`--recreate-backing`, which recreates the changed ones. That includes a new image version, so
+upgrading a database is always a decision of yours. [docs/architecture.md](docs/architecture.md)
 has the details.
 
 ## Requirements
@@ -468,22 +473,34 @@ services:
   redis:
     image: redis:7-alpine
 
-  # Sidecars: the app image with another command, moved to each new release after the switch.
+  # Sidecars: the app image with another command, moved to each new release after the switch,
+  # and removed when you delete them here.
   queue:
     image: ${APP_IMAGE}
     command: ["php", "artisan", "queue:work", "--sleep=3", "--tries=3", "--max-time=3600"]
     volumes:
       - ./data/storage:/var/www/html/storage
     depends_on: [redis]
+  scheduler:
+    image: ${APP_IMAGE}
+    command: ["php", "artisan", "schedule:work"]
+    depends_on: [redis]
 
 volumes:
   postgres_data:
 ```
 
+When a release replaces a sidecar, it gets SIGTERM and as long as the app to finish: the driver's stop
+grace period (65 seconds for Laravel). Set `stop_grace_period` on a worker whose jobs take longer; after
+it, the job is killed. A program without a SIGTERM handler ignores the signal as a container's first
+process, so every deploy waits that long for it: give such a service `init: true`.
+
 Rules checked by `check` and `deploy`:
 
 - Relative bind mounts may not leave the site directory with `..`; keep them under `./data/`, which
   outlives releases.
+- Only the image and this file reach the server. A service that mounts another project file or loads its
+  own `env_file` gets a warning: put config files into an image, and variables in `.env.deploy.<env>`.
 - Only the `app` service may use `build:`.
 - `container_name` is dropped from `app` and rejected on other services: names are global on a
   server and would clash between sites.
@@ -502,7 +519,8 @@ local-deploy setup laravel --with-nginx     # writes .deploy/nginx/*.conf.tmpl
 ```
 
 Each file in `.deploy/nginx/` (or `DEPLOY_NGINX_TEMPLATE_DIR`) replaces the driver's file of the same
-name; the others keep the driver's version. Templates must work on nginx 1.18 and later.
+name; the others keep the driver's version. Templates must work on nginx 1.18 and later. Every deploy
+writes the site's nginx files, so change the templates, not the files on the server.
 
 ## Several sites on one server
 
@@ -600,6 +618,17 @@ or `--force` skips that):
    certificates. `deploy` brings the site back.
 2. **`cleanup`** (permanent) only runs after `destroy`. It deletes the site's volumes, certificates and
    its directory under `DEPLOY_PATH`.
+
+## What stays your job
+
+- **Backups.** Nothing here copies your data off the server. Back up the databases (for example a nightly
+  `docker compose exec -T postgres pg_dump …`) and `data/`, and keep `.env.deploy.<env>` somewhere safe.
+- **Monitoring.** A deploy checks the health path once, until it answers. Point an uptime monitor at
+  the site for the rest.
+- **Disk space.** Images beyond `DEPLOY_KEEP_RELEASES` are pruned, and a Docker that `init` installed keeps
+  at most 50 MB of logs per container. If Docker was there before, `init` leaves its settings alone: set
+  `max-size` in `/etc/docker/daemon.json`, as Docker keeps logs forever by default.
+- **System updates**, including Docker, nginx and reboots. Containers and nginx start again by themselves.
 
 ## Deploying from CI
 

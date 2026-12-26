@@ -60,9 +60,13 @@ local-deploy deploy -e production
   └─ deploy.Deploy
        validate   compose file, Dockerfile ARGs, driver rules, build context (no .env.deploy*)
        confirm    unless --force; refuse when not interactive
-       lock       flock on the site directory: one operation per site at a time
+       lock       flock on the site directory: one operation per site at a time. The
+                  client must keep sending lines, so a vanished one loses it in 2 minutes
+       repair     if nginx serves the slot that state.json calls idle (a deploy was cut
+                  off between cutover and commit), move traffic back to the recorded one
        build      docker build for the server's platform (uname -m), tagged <site>-app:<time>-<commit>
-       transfer   docker save | ssh docker load, or a resumable file upload
+       transfer   docker save | ssh docker load, or a file upload that reconnects, takes
+                  the lock again and resumes when the connection drops
        stage      merge the env into shared/.env.next; write docker-compose.yml.next
                   (the next live file) and docker-compose.release.yml (the same
                   services, loading shared/.env.next, for this release's containers);
@@ -73,17 +77,21 @@ local-deploy deploy -e production
        start      start the new image in the idle slot (blue or green), poll its health
                   path, failing at once if the container stops or keeps restarting,
                   then run DEPLOY_POST_START_CMD in it
-       cutover    point the nginx upstream at the new slot and reload nginx
+       cutover    write the nginx site with its upstream at the new slot, reload nginx
        commit     state.json, written atomically, records the new slot: the point
                   of no return
        follow-up  rename the .next files over shared/.env and docker-compose.yml,
-                  move sidecars to the new image, stop the old slot (kept for
+                  move sidecars to the new image (--no-deps: only --recreate-backing
+                  may touch a database), remove dropped ones, stop the old slot (kept for
                   rollback when the driver allows it), prune old images, --setup-ssl
 ```
 
-If a step up to `commit` fails, `abort` moves traffic back if it had moved, removes the new slot
-and the staged files, and the live release keeps serving with its files and `state.json`
-unchanged. The release command is not undone, so migrations must work with the live release.
+If a step up to `commit` fails, `abort` moves traffic back, removes the new slot and the staged
+files, and the live release keeps serving with its files and `state.json` unchanged. A failed
+cutover may still have taken effect, because the connection can drop after it, so `abort` always
+moves traffic back once the cutover began, and keeps the new slot if it cannot. If the lock was lost,
+`abort` touches nothing, since another operation may be running. The release command is not undone, so migrations must work with the live release.
+`Rollback` commits in the same way.
 Follow-up failures do not undo the release: `Deploy` returns `ErrFollowUp`, with a hint listing a
 command to retry each failed step. The tests in `internal/deploy` check this with scripted failures.
 
@@ -143,7 +151,7 @@ and `-tags=nginx` runs it as root against a real nginx.
 | `templates/gitlab/deploy.yml` | The GitLab CI template, run in the release image. | `integrations_test.go` |
 | `Dockerfile.release` | The release image: the binary with the Docker CLI, buildx and git. | the self-test's image job |
 | `.goreleaser.yaml`, `.github/workflows/release.yml` | Release archives, checksums, SBOMs, signatures and the multi-arch image, on `v*` tags. The archive and image names are a contract with `action.yml` and the workflows `ci setup` writes. | `goreleaser check`, a snapshot release |
-| `e2e/` | End-to-end tests against a real server in a container (`-tags=e2e`), also run in CI with the runner as the server. | `.github/workflows/ci.yml` |
+| `e2e/` | End-to-end tests against a real server in a container (`-tags=e2e`): deploys under load, interrupted deploys, certificates from a test CA, two sites, a restart of Docker and nginx. Also run in CI with the runner as the server. | `.github/workflows/ci.yml` |
 
 ## Where to change things
 

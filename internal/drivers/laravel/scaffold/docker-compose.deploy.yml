@@ -24,10 +24,18 @@ services:
   #     - postgres_data:/var/lib/postgresql/data
 
   # Optional sidecar: `image: ${APP_IMAGE}` runs the release being deployed; it is updated after traffic moves.
-  # The command replaces the web server (start-container runs it instead).
+  # The command replaces the web server (start-container runs it instead). On a new release a worker
+  # has 65 seconds to finish its job; set stop_grace_period if jobs take longer.
   # queue:
   #   image: ${APP_IMAGE}
   #   command: ["php", "artisan", "queue:work", "--sleep=3", "--tries=3", "--max-time=3600"]
+  #   volumes:
+  #     - ./data/storage:/var/www/html/storage
+  #   depends_on:
+  #     - redis
+  # scheduler:
+  #   image: ${APP_IMAGE}
+  #   command: ["php", "artisan", "schedule:work"]
   #   volumes:
   #     - ./data/storage:/var/www/html/storage
   #   depends_on:
