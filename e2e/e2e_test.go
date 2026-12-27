@@ -84,9 +84,12 @@ func TestE2E(t *testing.T) {
 			}
 		}},
 		{"deploy v1 needs no sudo password", func(t *testing.T) {
+			// Like migrations on a first deploy, this needs the database that has just been created.
+			p.set("DEPLOY_RELEASE_CMD", "wget -q -O /dev/null http://db:5432/hostname")
 			p.set("APP_VERSION", "v1")
 			p.mustRun(t, nil, "deploy", "--force")
 			check.serves(t, "v1")
+			p.set("DEPLOY_RELEASE_CMD", "none")
 		}},
 		{"deploy v2 switches slots and updates the worker", func(t *testing.T) {
 			p.set("APP_VERSION", "v2")
@@ -444,7 +447,7 @@ type project struct {
 
 // The app serves APP_VERSION, after START_DELAY seconds. Under init it dies at once on
 // SIGTERM, the worst case for requests in flight. Two sidecars run the same image, and a
-// backing service stands in for a database.
+// backing service stands in for a database, which needs a while before it answers.
 const dockerfile = `FROM busybox:1.37
 ARG APP_VERSION=dev
 RUN adduser -D -H -u 10001 app && mkdir -p /www && echo "$APP_VERSION" > /www/index.html
@@ -463,7 +466,11 @@ services:
   db:
     image: busybox:1.37
     init: true
-    command: ["sleep", "infinity"]
+    command: ["sh", "-c", "sleep 4; exec httpd -f -p 5432 -h /etc"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5432/hostname"]
+      interval: 1s
+      retries: 30
     environment:
       GENERATION: 1
     volumes:

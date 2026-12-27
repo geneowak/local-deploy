@@ -72,7 +72,7 @@ local-deploy deploy -e production
                   services, loading shared/.env.next, for this release's containers);
                   create data/ paths
        backing    start backing services that are not running (--recreate-backing
-                  recreates changed ones)
+                  recreates changed ones), and wait until they run and are healthy
        release    run DEPLOY_RELEASE_CMD once in a one-off container of the new image
        start      start the new image in the idle slot (blue or green), poll its health
                   path, failing at once if the container stops or keeps restarting,

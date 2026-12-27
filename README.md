@@ -96,7 +96,8 @@ After the commit the release is live. If renaming the staged files, moving the w
 old slot or `--setup-ssl` fails then, the deploy reports which steps failed with a command to retry each one, and exits non-zero.
 
 Backing services (databases, caches) are started when missing and otherwise left running, so a deploy
-never restarts the database. To apply a changed backing-service configuration, deploy with
+never restarts the database. Before the release command runs, the deploy waits until they run and pass
+their healthcheck. Give a database one: without it, the first migration can come too early. To apply a changed backing-service configuration, deploy with
 `--recreate-backing`, which recreates the changed ones. That includes a new image version, so
 upgrading a database is always a decision of yours. [docs/architecture.md](docs/architecture.md)
 has the details.
@@ -485,6 +486,10 @@ services:
       POSTGRES_DB: ${DB_DATABASE}
       POSTGRES_USER: ${DB_USERNAME}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
+    healthcheck:   # deploys wait for it, so that migrations find the database ready
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "${DB_USERNAME}"]
+      interval: 5s
+      retries: 12
     volumes:
       - postgres_data:/var/lib/postgresql/data
   redis:

@@ -82,7 +82,7 @@ func TestLifecycle(t *testing.T) {
 	cmds := e.host.allCmds()
 	for _, want := range []string{
 		// Backing services start without recreating running ones.
-		"docker compose -f docker-compose.release.yml --env-file shared/.env.next up -d --quiet-pull --no-recreate redis",
+		"docker compose -f docker-compose.release.yml --env-file shared/.env.next up -d --wait --wait-timeout 120 --quiet-pull --no-recreate redis",
 		// The release command runs once in the new image, before the slot starts.
 		"APP_IMAGE=example_com-app:20261113-100000 docker compose -f docker-compose.release.yml --env-file shared/.env.next --profile blue run --rm --no-deps -T app-blue sh -c 'php artisan migrate --force'",
 		"APP_IMAGE=example_com-app:20261113-100000 docker compose -f docker-compose.release.yml --env-file shared/.env.next --profile blue up -d --no-deps --force-recreate app-blue",

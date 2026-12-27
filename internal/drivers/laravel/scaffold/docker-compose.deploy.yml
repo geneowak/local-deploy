@@ -20,6 +20,10 @@ services:
   #     POSTGRES_DB: ${DB_DATABASE:-laravel}
   #     POSTGRES_USER: ${DB_USERNAME:-laravel}
   #     POSTGRES_PASSWORD: ${DB_PASSWORD}
+  #   healthcheck: # deploys wait for it, so that migrations find the database ready
+  #     test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "${DB_USERNAME:-laravel}"]
+  #     interval: 5s
+  #     retries: 12
   #   volumes:
   #     - postgres_data:/var/lib/postgresql/data
 

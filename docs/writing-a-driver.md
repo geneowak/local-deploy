@@ -130,7 +130,7 @@ explain choices in comments.
 - **`.dockerignore`**: must exclude `.env`, `.env.*` and `.env.deploy*`. Otherwise `COPY . .` puts
   server credentials into the image. `local-deploy` refuses to build when it would.
 - **`docker-compose.deploy.yml`**: the `app` service (built from the Dockerfile), plus any
-  backing services (`image: postgres:16`) and sidecars (`image: ${APP_IMAGE}`, the app image with
+  backing services (`image: postgres:16`, with a `healthcheck`, which deploys wait for) and sidecars (`image: ${APP_IMAGE}`, the app image with
   another command). Bind mounts must stay inside `./data/`. Backing services must not publish
   public ports.
 - **`.env.deploy.example`**: placeholders only, with `DEPLOY_APP=django`. Use documentation values

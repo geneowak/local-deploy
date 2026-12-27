@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -288,15 +289,22 @@ func (r *release) stage(ctx context.Context) error {
 	return preparePaths(ctx, h, cfg, hostPaths(r.s.Driver, r.compose.BindMountPaths))
 }
 
+// backingTimeout is how long backing services may take to start, unless DEPLOY_HEALTH_TIMEOUT
+// is longer.
+const backingTimeout = 2 * time.Minute
+
 // startBacking creates backing services that do not exist yet. Running ones are left
 // alone, so a release never restarts the database, unless --recreate-backing asks to apply
-// a changed configuration.
+// a changed configuration. It returns when all of them run and pass their healthcheck, if they
+// have one: a new database needs a while before the release command can use it.
 func (r *release) startBacking(ctx context.Context) error {
 	services := r.compose.BackingServices
 	if len(services) == 0 {
 		return nil
 	}
-	args := []string{"up", "-d", "--quiet-pull"} // the progress of a pull would bury an error
+	timeout := max(r.s.Config.HealthTimeout, backingTimeout)
+	args := []string{"up", "-d", "--wait", "--wait-timeout", strconv.Itoa(int(timeout.Seconds())),
+		"--quiet-pull"} // the progress of a pull would bury an error
 	if r.opts.RecreateBacking {
 		r.d.Console.Stepf("Starting backing services, recreating changed ones: %s", strings.Join(services, ", "))
 	} else {
@@ -323,7 +331,8 @@ func (r *release) runRelease(ctx context.Context) error {
 	out, err := r.d.Host.Run(ctx, run)
 	if err != nil {
 		return ui.WithHint(fmt.Errorf("release command failed: %w", err),
-			"nothing switched; fix the command or set DEPLOY_RELEASE_CMD (none disables it)")
+			"nothing switched; fix the command or set DEPLOY_RELEASE_CMD (none disables it). "+
+				"If it could not reach a database that was just created, give that service a healthcheck, which deploys wait for")
 	}
 	if out = strings.TrimSpace(out); out != "" {
 		r.d.Console.Infof("%s", out)

@@ -347,8 +347,8 @@ func TestDeploy_BackingServices(t *testing.T) {
 		recreate bool
 		want     string
 	}{
-		"kept running":       {false, "up -d --quiet-pull --no-recreate redis"},
-		"--recreate-backing": {true, "--env-file shared/.env.next up -d --quiet-pull redis"},
+		"kept running":       {false, "--quiet-pull --no-recreate redis"},
+		"--recreate-backing": {true, "--env-file shared/.env.next up -d --wait --wait-timeout 120 --quiet-pull redis"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv()
