@@ -21,7 +21,7 @@ The first release, v0.1.0.
 - Commands: `drivers`, `setup`, `init`, `check`, `deploy`, `status`, `logs`, `rollback`, `ssl`,
   `destroy`, `cleanup`, `version`, `upgrade`, and the optional `ci setup`, `ci rotate`, `ci list` and
   `ci revoke`.
-- App drivers `laravel`, `spa`, `go` and `generic`, with scaffolds whose containers run as
+- App drivers `laravel`, `spa`, `hugo`, `go` and `generic`, with scaffolds whose containers run as
   non-root users on port 8080, nginx templates, build-arg prefixes and rollback rules. Laravel
   runs migrations once per release, before the new container starts.
 - Settings in `.env.deploy.<env>` files (`DEPLOY_*`), refused when git tracks them or the

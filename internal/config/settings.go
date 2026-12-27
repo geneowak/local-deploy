@@ -33,7 +33,7 @@ var renamed = map[string]string{
 
 var settings = []setting{
 	// Target.
-	{Key: "DEPLOY_APP", Required: true, Doc: "App driver: `laravel`, `spa`, `go` or `generic` (see `local-deploy drivers`)",
+	{Key: "DEPLOY_APP", Required: true, Doc: "App driver: `laravel`, `spa`, `hugo`, `go` or `generic` (see `local-deploy drivers`)",
 		set: func(c *Config, v string) error { c.App = strings.ToLower(v); return nil }},
 	{Key: "DEPLOY_HOST", Required: true, Doc: "Server IP address, hostname, or a `Host` alias from `~/.ssh/config`",
 		set: func(c *Config, v string) error { c.Host = v; return nil }},

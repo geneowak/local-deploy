@@ -31,7 +31,7 @@ Rename the package to `django` in both Go files, and register the driver in
 `internal/drivers/drivers.go`, keeping `Builtin` sorted by name:
 
 ```go
-var Builtin = []*driver.Driver{&django.Driver, &generic.Driver, &golang.Driver, &laravel.Driver, &spa.Driver}
+var Builtin = []*driver.Driver{&django.Driver, &generic.Driver, &golang.Driver, &hugo.Driver, &laravel.Driver, &spa.Driver}
 ```
 
 Add `"drivers/django": {"driver"}` to the `layers` table in `architecture_test.go`, and

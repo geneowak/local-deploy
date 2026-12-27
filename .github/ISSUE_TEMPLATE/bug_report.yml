@@ -51,7 +51,7 @@ body:
     id: driver
     attributes:
       label: App driver (DEPLOY_APP)
-      options: [laravel, spa, go, generic, not relevant]
+      options: [laravel, spa, hugo, go, generic, not relevant]
     validations:
       required: true
   - type: textarea

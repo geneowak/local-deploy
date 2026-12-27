@@ -10,12 +10,13 @@ import (
 	"github.com/geneowak/local-deploy/internal/driver"
 	"github.com/geneowak/local-deploy/internal/drivers/generic"
 	"github.com/geneowak/local-deploy/internal/drivers/golang"
+	"github.com/geneowak/local-deploy/internal/drivers/hugo"
 	"github.com/geneowak/local-deploy/internal/drivers/laravel"
 	"github.com/geneowak/local-deploy/internal/drivers/spa"
 )
 
 // Builtin is every compiled-in driver, sorted by name.
-var Builtin = []*driver.Driver{&generic.Driver, &golang.Driver, &laravel.Driver, &spa.Driver}
+var Builtin = []*driver.Driver{&generic.Driver, &golang.Driver, &hugo.Driver, &laravel.Driver, &spa.Driver}
 
 // Lookup returns the driver named name.
 func Lookup(name string) (*driver.Driver, bool) {

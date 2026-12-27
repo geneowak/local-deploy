@@ -191,7 +191,7 @@ func TestDriversAndVersion(t *testing.T) {
 	if err := ta.Run(t.Context(), []string{"drivers"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"generic", "go", "laravel", "spa"} {
+	for _, name := range []string{"generic", "go", "hugo", "laravel", "spa"} {
 		if !strings.Contains(ta.out.String(), name+" ") {
 			t.Errorf("drivers output lacks %s:\n%s", name, ta.out.String())
 		}

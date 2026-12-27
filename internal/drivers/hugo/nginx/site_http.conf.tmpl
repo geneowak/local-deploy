@@ -1,0 +1,52 @@
+{{- if and .RedirectAliases .AliasServerNames }}
+server {
+    listen 80;
+    listen [::]:80;
+    server_name {{.AliasServerNames}};
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/html;
+        allow all;
+    }
+
+    location / {
+        return 301 http://{{.Domain}}$request_uri;
+    }
+}
+{{ end -}}
+server {
+    listen 80;
+    listen [::]:80;
+    server_name {{.ServerNames}};
+
+    client_max_body_size {{.ClientMaxBodySize}};
+
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/html;
+        allow all;
+    }
+
+    location ~ /\.(?!well-known).* {
+        deny all;
+    }
+
+    location / {
+        proxy_pass http://{{.SanitizedDomain}}-backend;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Connection "";
+
+        proxy_connect_timeout 15s;
+        proxy_read_timeout 15s;
+        proxy_send_timeout 15s;
+    }
+}

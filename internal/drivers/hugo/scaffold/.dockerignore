@@ -1,0 +1,19 @@
+# Files docker build must not send to the builder. `COPY . .` would bake them into the
+# image, where anyone who can pull it can read them.
+#
+# Env files hold server credentials and secrets: local-deploy refuses to build unless
+# they are excluded here.
+.env
+.env.*
+.env.deploy*
+.deploy
+
+# Hugo needs the git history only with `enableGitInfo = true` (last-modified dates from git).
+# Then delete this line, or the build fails with "not a git repository". The history stays in
+# the build stage and does not reach the image that is deployed.
+.git
+
+# Dependencies and build output, recreated inside the image
+node_modules
+public
+.hugo_build.lock

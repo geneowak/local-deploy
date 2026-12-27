@@ -276,7 +276,7 @@ func checkKeys(deployEnv map[string]string) error {
 
 func (c *Config) validate() error {
 	if !appNameRegex.MatchString(c.App) {
-		return fmt.Errorf("invalid DEPLOY_APP %q: use a driver name such as laravel, spa, go or generic", c.App)
+		return fmt.Errorf("invalid DEPLOY_APP %q: use a driver name such as laravel, spa, hugo, go or generic", c.App)
 	}
 	if !userRegex.MatchString(c.User) {
 		return fmt.Errorf("invalid DEPLOY_USER %q: use a user name such as deploy", c.User)

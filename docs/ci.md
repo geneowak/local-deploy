@@ -362,6 +362,26 @@ involved.
   On GitLab, `type=local,src=.buildx-cache` and `type=local,dest=.buildx-cache` with a `cache:` entry
   for `.buildx-cache` do the same.
 
+### Hugo themes and git history
+
+By default, CI checks out neither git submodules nor the full history. A Hugo site whose theme is a
+submodule needs the first, and one with `enableGitInfo = true` the second, or its pages get wrong dates.
+On GitHub, change the checkout step of the workflow:
+
+```yaml
+- uses: actions/checkout@v5
+  with:
+    submodules: recursive
+    fetch-depth: 0 # only for enableGitInfo
+```
+
+On GitLab, add these to the job's `variables:`:
+
+```yaml
+GIT_SUBMODULE_STRATEGY: recursive
+GIT_DEPTH: "0" # only for enableGitInfo
+```
+
 ## CI rules, exit codes and JSON output
 
 In CI (`CI`, `GITHUB_ACTIONS` or `GITLAB_CI` set to `true`) nothing prompts, and:
@@ -417,6 +437,7 @@ history; `local-deploy status` shows the last five.
 | `helper … run local-deploy init to install or upgrade it` | The server's helper is older than this `local-deploy`. Run `init` from your machine after upgrading. |
 | `sudo requires a password` | `DEPLOY_PRIVILEGE=sudo` without `DEPLOY_SUDO_PASSWORD`. Add the secret, or switch to `helper`. |
 | Health checks cannot connect, only from CI | The CI key's tunnels name the site's old ports (`init` warned about it): run `ci rotate`. |
+| `Hugo built no home page` | The theme is a git submodule that the job did not check out; see [Hugo themes and git history](#hugo-themes-and-git-history). |
 | A slow build with a QEMU warning | The runner's architecture differs from the server's; see [Builds on CI runners](#builds-on-ci-runners). |
 | `… apps need these keys, in the env file or the server's shared/.env` | Model A: the server's `shared/.env` lacks a key the app needs. Deploy once from your machine with it, or use `--full`. |
 

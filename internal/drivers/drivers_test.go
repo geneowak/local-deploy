@@ -9,7 +9,7 @@ import (
 
 func TestBuiltin(t *testing.T) {
 	names := drivers.Names()
-	if !slices.Equal(names, []string{"generic", "go", "laravel", "spa"}) {
+	if !slices.Equal(names, []string{"generic", "go", "hugo", "laravel", "spa"}) {
 		t.Fatalf("Names = %v", names)
 	}
 	if !slices.IsSorted(names) || len(slices.Compact(slices.Clone(names))) != len(names) {
