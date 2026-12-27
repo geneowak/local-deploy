@@ -76,6 +76,21 @@ func ParseEnvBytes(data []byte) (map[string]string, error) {
 			return nil, fmt.Errorf("the value of %s has a $ that refers to a variable the file does not set: put the value in single quotes to keep the $ as it is", k)
 		}
 	}
+
+	// A variable that the file sets further down was still empty where it was used. Such a
+	// value changes when every name has its final value from the start.
+	final, err := dotenv.ParseWithLookup(bytes.NewReader(data), func(name string) (string, bool) {
+		v, ok := parsed[name]
+		return v, ok
+	})
+	if err != nil {
+		return nil, withoutValues(err)
+	}
+	for _, k := range slices.Sorted(maps.Keys(parsed)) {
+		if final[k] != parsed[k] {
+			return nil, fmt.Errorf("the value of %s refers to a variable before the file sets it: set that variable once, above %s", k, k)
+		}
+	}
 	return parsed, nil
 }
 

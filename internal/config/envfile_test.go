@@ -48,6 +48,10 @@ func TestParseEnvBytes_ErrorsWithoutValues(t *testing.T) {
 		{"A=1\nDB_PASSWORD=pa$hunter2\n", "the value of DB_PASSWORD has a $"},
 		{"DB_PASSWORD=\"pa${SHELL_hunter2}\"\n", "the value of DB_PASSWORD has a $"},
 		{"APP_NAME=x\nDB_PASSWORD=\"${APP_NAME}$hunter2\"\n", "the value of DB_PASSWORD has a $"},
+		{"VITE_KEY=${KEY}\nKEY=hunter2\n", "the value of VITE_KEY refers to a variable before the file sets it"},
+		{"VITE_KEY=${KEY:-default}\nKEY=hunter2\n", "the value of VITE_KEY refers to a variable before the file sets it"},
+		{"KEY=hunter2:${KEY}\n", "the value of KEY refers to a variable before the file sets it"},
+		{"A=${B}\nB=${C}\nC=hunter2\n", "refers to a variable before the file sets it"},
 		{"DB_PASSWORD=hunter2${\n", "a value has a ${"},
 		{"DB_PASSWORD=\"hunter2\nB=2\n", "unterminated quoted value"},
 		{"KEY=-----BEGIN\nhunter2/+\n", "line 2: unexpected character"},
@@ -58,8 +62,8 @@ func TestParseEnvBytes_ErrorsWithoutValues(t *testing.T) {
 			t.Errorf("ParseEnvBytes(%q) = %v, want %q and no value", tc.raw, err, tc.want)
 		}
 	}
-	env, err := ParseEnvBytes([]byte("A=pa$$word\nB='pa$word'\nC=\"pa\\$word\"\nD=5$\nE=\"${A}!\"\n"))
-	want := map[string]string{"A": "pa$word", "B": "pa$word", "C": "pa$word", "D": "5$", "E": "pa$word!"}
+	env, err := ParseEnvBytes([]byte("A=pa$$word\nB='pa$word'\nC=\"pa\\$word\"\nD=5$\nE=\"${A}!\"\nF=${G:-default}\nG=\n"))
+	want := map[string]string{"A": "pa$word", "B": "pa$word", "C": "pa$word", "D": "5$", "E": "pa$word!", "F": "default", "G": ""}
 	if err != nil || !maps.Equal(env, want) {
 		t.Errorf("literal $: %q, %v, want %q", env, err, want)
 	}
