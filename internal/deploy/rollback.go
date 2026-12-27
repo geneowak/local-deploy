@@ -154,7 +154,7 @@ func Rollback(ctx context.Context, d Deps, s Site, decision RollbackDecision) (*
 	after := followUps{d: d, cfg: cfg}
 	if len(next.Sidecars) > 0 {
 		con.Stepf("Moving sidecars back to %s", image)
-		after.run(ctx, "updating sidecars", sidecarsCmd(siteDir, image, next.Sidecars))
+		after.updateSidecars(ctx, siteDir, image, next.Sidecars)
 	}
 	if out := next.PreviousSlot; out != "" && out != slot {
 		after.run(ctx, "stopping "+out.Service(), siteCompose(siteDir, next.PreviousImage, string(out)).String("stop", out.Service()))

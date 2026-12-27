@@ -514,8 +514,10 @@ volumes:
 
 When a release replaces a sidecar, it gets SIGTERM and as long as the app to finish: the driver's stop
 grace period (65 seconds for Laravel). Set `stop_grace_period` on a worker whose jobs take longer; after
-it, the job is killed. A program without a SIGTERM handler ignores the signal as a container's first
-process, so every deploy waits that long for it: give such a service `init: true`.
+it, the job is killed. Sidecars are replaced one at a time, so while one finishes its job, the others
+keep working. A program without a SIGTERM handler ignores the signal as a container's first process, so
+every deploy waits that long for it: give such a service `init: true`. Some base images ask for another
+signal (`php:*-fpm` for SIGQUIT): put `STOPSIGNAL SIGTERM` in the Dockerfile, as the Laravel scaffold does.
 
 Rules checked by `check` and `deploy`:
 

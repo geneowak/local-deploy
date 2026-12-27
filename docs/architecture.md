@@ -81,9 +81,10 @@ local-deploy deploy -e production
        commit     state.json, written atomically, records the new slot: the point
                   of no return
        follow-up  rename the .next files over shared/.env and docker-compose.yml,
-                  move sidecars to the new image (--no-deps: only --recreate-backing
-                  may touch a database), remove dropped ones, stop the old slot (kept for
-                  rollback when the driver allows it), prune old images, --setup-ssl
+                  move sidecars to the new image, one at a time (--no-deps: only
+                  --recreate-backing may touch a database), remove dropped ones, stop the
+                  old slot (kept for rollback when the driver allows it), prune old images,
+                  --setup-ssl
 ```
 
 If a step up to `commit` fails, `abort` moves traffic back, removes the new slot and the staged

@@ -303,7 +303,8 @@ func TestDeploy_FileTransferReconnects(t *testing.T) {
 func TestDeploy_FollowUpFailures(t *testing.T) {
 	e := newEnv()
 	s := liveSite(t, "laravel", e)
-	if err := os.WriteFile(filepath.Join(s.Project, "docker-compose.deploy.yml"), []byte(laravelWithSidecar), 0o644); err != nil {
+	compose := laravelWithSidecar + "  scheduler:\n    image: ${APP_IMAGE}\n    command: php artisan schedule:work\n"
+	if err := os.WriteFile(filepath.Join(s.Project, "docker-compose.deploy.yml"), []byte(compose), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	e.host.serveHealth(t, http.StatusOK)
@@ -313,8 +314,11 @@ func TestDeploy_FollowUpFailures(t *testing.T) {
 	if !errors.Is(err, deploy.ErrFollowUp) || !strings.Contains(err.Error(), "is live on green") {
 		t.Fatalf("Deploy = %v, want ErrFollowUp", err)
 	}
-	if hint := ui.Hint(err); !strings.Contains(hint, "updating sidecars: ssh -p 22 deploy@203.0.113.10 ") || !strings.Contains(hint, "--profile sidecars up -d") {
+	if hint := ui.Hint(err); !strings.Contains(hint, "updating queue: ssh -p 22 deploy@203.0.113.10 ") || !strings.Contains(hint, "--profile sidecars up -d") {
 		t.Fatalf("hint %q", hint)
+	}
+	if !strings.Contains(e.host.allCmds(), "--profile sidecars up -d --no-deps scheduler") {
+		t.Fatal("the failed queue kept the scheduler from moving to the new release")
 	}
 	if st := mustLoadState(t, e.host, s); st.ActiveSlot != deploy.Green || st.Status != deploy.StatusActive {
 		t.Fatalf("state %+v, want green live", st)

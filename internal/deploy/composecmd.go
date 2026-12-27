@@ -64,12 +64,11 @@ func (c composeCmd) String(args ...string) string {
 	return b.String()
 }
 
-// sidecarsCmd moves the sidecars to image. It names them and passes --no-deps, because a
-// plain `up` also recreates every backing service whose configuration changed, which only
-// --recreate-backing may do.
-func sidecarsCmd(siteDir, image string, sidecars []string) string {
-	args := append([]string{"up", "-d", "--no-deps"}, sidecars...)
-	return siteCompose(siteDir, image, "sidecars").String(args...)
+// sidecarCmd moves a sidecar to image. It passes --no-deps, because a plain `up` also
+// recreates every backing service whose configuration changed, which only --recreate-backing
+// may do.
+func sidecarCmd(siteDir, image, name string) string {
+	return siteCompose(siteDir, image, "sidecars").String("up", "-d", "--no-deps", name)
 }
 
 // removeServicesCmd stops and removes the containers of services that are no longer in the

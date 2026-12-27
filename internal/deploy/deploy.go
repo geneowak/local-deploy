@@ -510,11 +510,12 @@ func (r *release) followUp(ctx context.Context) error {
 	promoted := after.run(ctx, "promoting shared/.env and docker-compose.yml", promoteCmd(siteDir))
 	if len(st.Sidecars) > 0 {
 		con.Stepf("Updating sidecars: %s", strings.Join(st.Sidecars, ", "))
-		cmd := sidecarsCmd(siteDir, r.image, st.Sidecars)
 		if promoted {
-			after.run(ctx, "updating sidecars", cmd)
+			after.updateSidecars(ctx, siteDir, r.image, st.Sidecars)
 		} else { // the sidecars would start with the previous files
-			after.failed = append(after.failed, "updating sidecars, after promoting: "+onHost(cfg, cmd))
+			for _, name := range st.Sidecars {
+				after.failed = append(after.failed, "updating "+name+", after promoting: "+onHost(cfg, sidecarCmd(siteDir, r.image, name)))
+			}
 		}
 	}
 	if len(r.dropped) > 0 {
@@ -564,6 +565,14 @@ func (f *followUps) run(ctx context.Context, what, cmd string) bool {
 		return false
 	}
 	return true
+}
+
+// updateSidecars moves the sidecars to image, one at a time: compose stops all the services it
+// is given before it starts any, so a worker with a long job to finish would keep the others down.
+func (f *followUps) updateSidecars(ctx context.Context, siteDir, image string, sidecars []string) {
+	for _, name := range sidecars {
+		f.run(ctx, "updating "+name, sidecarCmd(siteDir, image, name))
+	}
 }
 
 // err is an ErrFollowUp whose hint lists the failed steps, or nil if none failed.
