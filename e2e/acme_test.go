@@ -23,7 +23,8 @@ const pebbleConfig = `{"pebble": {
 }}`
 
 // startCA runs a test CA on the host, which finds the domains on the host itself, and makes
-// certbot use it instead of Let's Encrypt. The caller must call stop.
+// certbot use it instead of Let's Encrypt. By default this CA rejects 5% of valid nonces on
+// purpose, which certbot does not always survive. The caller must call stop.
 func (h hostCheck) startCA(t *testing.T, domains ...string) (stop func()) {
 	t.Helper()
 	hosts := ""
@@ -31,7 +32,7 @@ func (h hostCheck) startCA(t *testing.T, domains ...string) (stop func()) {
 		hosts += " --add-host " + d + ":127.0.0.1"
 	}
 	h.run(t, "cat > /tmp/pebble.json <<'EOF'\n"+pebbleConfig+"\nEOF")
-	h.run(t, "docker run -d --name e2e-pebble --network host -e PEBBLE_VA_NOSLEEP=1 -v /tmp/pebble.json:/pebble.json:ro"+hosts+" "+pebble+" -config /pebble.json")
+	h.run(t, "docker run -d --name e2e-pebble --network host -e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_WFE_NONCEREJECT=0 -v /tmp/pebble.json:/pebble.json:ro"+hosts+" "+pebble+" -config /pebble.json")
 	h.sudo(t, "printf 'server = https://127.0.0.1:14000/dir\\nno-verify-ssl = True\\n' >> /etc/letsencrypt/cli.ini")
 	stop = func() { _, _ = h.exec(t, "docker rm -f e2e-pebble") }
 	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(500 * time.Millisecond) {
