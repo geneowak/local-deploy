@@ -90,4 +90,7 @@ RUN php artisan package:discover --ansi || true
 USER 1337:1000
 EXPOSE 8080
 
+# The base image asks for SIGQUIT. Some commands, such as reverb:start, handle only SIGTERM, and
+# would keep running until Docker kills them.
+STOPSIGNAL SIGTERM
 ENTRYPOINT ["/usr/local/bin/start-container"]
