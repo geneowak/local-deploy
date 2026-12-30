@@ -27,6 +27,8 @@ const (
 	Module = "github.com/geneowak/local-deploy"
 	// Repository is its page on GitHub.
 	Repository = "https://" + Module
+	// releaseList is GitHub's list of releases, newest first, pre-releases included.
+	releaseList = "https://api.github.com/repos/geneowak/local-deploy/releases?per_page=100"
 
 	checkInterval = 24 * time.Hour
 )
@@ -69,6 +71,7 @@ type Updater struct {
 	Executable string // the running binary; a symlink is followed
 	CacheFile  string // remembers the last check; "" disables that
 	Repository string // the base URL of releases
+	Releases   string // the URL of the release list, read for pre-releases
 	HTTP       *http.Client
 	Now        func() time.Time
 	// Go runs the go command with env added to the environment and returns its output.
@@ -81,6 +84,7 @@ func New(released string) *Updater {
 	u := &Updater{
 		Build:      DetectBuild(released, info),
 		Repository: Repository,
+		Releases:   releaseList,
 		HTTP:       http.DefaultClient,
 		Now:        time.Now,
 		Go:         runGo,
@@ -172,7 +176,35 @@ func (u *Updater) latest(ctx context.Context) (string, error) {
 	if Development(u.Build.Version) {
 		return u.Resolve(ctx, "latest")
 	}
+	if semver.Prerelease(u.Build.Version) != "" {
+		return u.newestRelease(ctx)
+	}
 	return u.latestRelease(ctx)
+}
+
+// newestRelease returns the highest version among all published releases, for someone
+// running a pre-release: GitHub's "latest release" link never names one. It returns "" when
+// nothing has been released.
+func (u *Updater) newestRelease(ctx context.Context) (string, error) {
+	data, err := u.get(ctx, u.Releases)
+	if err != nil {
+		return "", fmt.Errorf("list the releases: %w", err)
+	}
+	var releases []struct {
+		Tag   string `json:"tag_name"`
+		Draft bool   `json:"draft"`
+	}
+	if err := json.Unmarshal(data, &releases); err != nil {
+		return "", fmt.Errorf("list the releases: %w", err)
+	}
+	newest := ""
+	for _, r := range releases {
+		// Only full versions name releases: v0, which the GitHub Action follows, does not.
+		if !r.Draft && semver.Canonical(r.Tag) == r.Tag && semver.Compare(r.Tag, newest) > 0 {
+			newest = r.Tag
+		}
+	}
+	return newest, nil
 }
 
 // Resolve returns the version that a Go module query names: a branch such as "main", or

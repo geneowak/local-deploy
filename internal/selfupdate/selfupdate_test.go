@@ -409,3 +409,35 @@ func onlyBinary(t *testing.T, exe string) {
 		t.Errorf("left beside the binary: %v, %v", entries, err)
 	}
 }
+
+// GitHub's "latest release" skips pre-releases, so someone on a beta reads the whole list.
+func TestLatest_PreRelease(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body, want string
+		status     int
+		fails      bool
+	}{
+		"the next beta":       {body: `[{"tag_name":"v0.1.0-beta.2"},{"tag_name":"v0.1.0-beta.10"},{"tag_name":"v0.1.0-beta.1"}]`, want: "v0.1.0-beta.10"},
+		"the stable release":  {body: `[{"tag_name":"v0.1.0-beta.2"},{"tag_name":"v0.1.0"}]`, want: "v0.1.0"},
+		"drafts and odd tags": {body: `[{"tag_name":"v0.2.0","draft":true},{"tag_name":"v1"},{"tag_name":"nightly"},{"tag_name":"v0.1.0-beta.1"}]`, want: "v0.1.0-beta.1"},
+		"no releases":         {body: `[]`},
+		"rate limited":        {status: http.StatusForbidden, fails: true},
+		"not a list":          {body: `{}`, fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+				}
+				fmt.Fprint(w, tc.body)
+			}))
+			defer srv.Close()
+			u := newUpdater(t, Build{"v0.1.0-beta.1", Archive}, &fakeGo{}, "")
+			u.Releases = srv.URL
+			got, err := u.Refresh(t.Context())
+			if got != tc.want || (err != nil) != tc.fails {
+				t.Errorf("Refresh = %q, %v; want %q, fails %v", got, err, tc.want, tc.fails)
+			}
+		})
+	}
+}
