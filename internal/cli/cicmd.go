@@ -152,6 +152,7 @@ func (inv *invocation) ciSetup(c *cobra.Command, rotate bool, opts ciSetupOption
 				for _, caveat := range ci.RepositoryScopeCaveats {
 					d.Console.Warnf("%s", caveat)
 				}
+				d.Console.Infof("How to protect them: %s#protecting-your-secrets", ciGuide)
 			}
 		}
 
@@ -313,6 +314,8 @@ func (inv *invocation) applySecrets(ctx context.Context, d deploy.Deps, setup ci
 		if out, err := inv.Exec(ctx, c.Name, c.Args, nil); err != nil {
 			return fmt.Errorf("create the GitHub Environment %q: %w%s", setup.Env, err, details(out))
 		}
+		d.Console.Warnf("The new GitHub Environment %q has no rules yet, so a workflow on any branch can use its secrets. "+
+			"Limit it to the branch or tags you deploy from: %s#protecting-your-secrets", setup.Env, ciGuide)
 	}
 	for _, sec := range setup.Secrets() {
 		c := setup.SetCommand(sec)

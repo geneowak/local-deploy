@@ -185,8 +185,36 @@ func TestCISetup_KeepsTheGitHubEnvironment(t *testing.T) {
 		}
 		code := ta.Main(t.Context(), []string{"ci", "setup", "--provider", "github", "--secret-scope", "environment", "--apply", "--force"})
 		created := slices.Contains(calls, "gh api --silent -X PUT "+environment)
+		if warned := strings.Contains(ta.err.String(), "has no rules yet"); warned != tc.create {
+			t.Errorf("%s: warned about missing rules = %v, want %v", tc.name, warned, tc.create)
+		}
 		if code != tc.code || created != tc.create {
 			t.Errorf("%s: exit %d, created %v, calls %q\n%s", tc.name, code, created, calls, ta.err.String())
+		}
+	}
+}
+
+func TestCISetup_PinsTheActionToTheRelease(t *testing.T) {
+	const sha = "0123456789abcdef0123456789abcdef01234567"
+	for _, tc := range []struct{ version, commit, want string }{
+		{"v0.1.0", sha, "geneowak/local-deploy@" + sha + " # v0.1.0\n"},
+		{"v0.1.0", "", "geneowak/local-deploy@v0.1.0\n"}, // go install knows no commit
+		{"", "", "geneowak/local-deploy@main\n"},
+	} {
+		oldVersion, oldCommit := version, commit
+		t.Cleanup(func() { version, commit = oldVersion, oldCommit })
+		version, commit = tc.version, tc.commit
+
+		dir, conn := ciProject(t, "")
+		ta := newTestApp(t, dir, "", nil)
+		ta.conn = conn
+		ta.Exec = fakeExec(new([]execCall), nil)
+		if code := ta.Main(t.Context(), []string{"ci", "setup", "--provider", "github", "--force", "--write-workflow"}); code != exitOK {
+			t.Fatalf("exit %d:\n%s", code, ta.err.String())
+		}
+		wf, err := os.ReadFile(filepath.Join(dir, ".github", "workflows", "deploy-production.yml"))
+		if err != nil || !strings.Contains(string(wf), tc.want) {
+			t.Errorf("version %q, commit %q: workflow (%v) lacks %q:\n%s", tc.version, tc.commit, err, tc.want, wf)
 		}
 	}
 }
