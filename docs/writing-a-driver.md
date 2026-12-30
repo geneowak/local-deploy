@@ -158,7 +158,8 @@ The templates are Go `text/template` files rendered with `missingkey=error`. The
   variable once per host, because nginx rejects a variable defined twice.
 - `site_http.conf.tmpl` is the HTTP server. It must keep the `/.well-known/acme-challenge/` location
   (served from `/var/www/html`) so Certbot can issue certificates with `--webroot`. The port 80 server in
-  `site_ssl.conf.tmpl` needs it too, for renewals.
+  `site_ssl.conf.tmpl` needs it too, and so do its HTTPS servers: a CDN that redirects HTTP to
+  HTTPS sends renewals there.
 - `site_ssl.conf.tmpl` is used once a certificate exists, at `/etc/letsencrypt/live/{{.Domain}}/`.
 
 The templates must work on nginx 1.18 (Ubuntu 22.04) through current nginx. For example, use

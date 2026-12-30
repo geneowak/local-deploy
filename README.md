@@ -479,6 +479,17 @@ Hugo specifics:
 
 New framework? See [docs/writing-a-driver.md](docs/writing-a-driver.md).
 
+### HTTPS behind Cloudflare or another proxy
+
+Let's Encrypt must reach `http://<domain>/.well-known/acme-challenge/` without a login. If the domain
+is behind Cloudflare's proxy:
+
+1. For the first certificate, set the DNS record to **DNS only**, then run `local-deploy ssl`. The site
+   is public, without Cloudflare Access, for as long as the record stays that way.
+2. Turn the proxy on again, and set SSL/TLS mode to **Full (strict)**.
+3. With Cloudflare Access, add an application for the path `<domain>/.well-known/acme-challenge/*` with
+   a **Bypass** policy for everyone, so that renewals get through.
+
 ## The compose file
 
 Write a normal `docker-compose.deploy.yml`. There is no blue/green duplication to maintain:

@@ -138,6 +138,10 @@ func checkTemplates(t testing.TB, d *driver.Driver) {
 			if !strings.Contains(files.Upstream, "127.0.0.1:8081") {
 				t.Errorf("%s: upstream does not point at 127.0.0.1:<port>:\n%s", name, files.Upstream)
 			}
+			servers := strings.Count(files.Site, "server {")
+			if n := strings.Count(files.Site, "location ^~ /.well-known/acme-challenge/"); n != servers {
+				t.Errorf("%s (tls=%v): %d of %d servers answer the ACME challenge", name, tls, n, servers)
+			}
 			if !strings.Contains(files.Site, site.Domain) {
 				t.Errorf("%s (tls=%v): site file does not mention %s", name, tls, site.Domain)
 			}

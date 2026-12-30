@@ -30,7 +30,8 @@ The first release, v0.1.0.
 - The site's nginx files are written from the templates on every deploy.
 - Several sites on one server, each with its own directory, loopback ports and lock. A
   catch-all server block answers names that no site serves.
-- Let's Encrypt certificates through Certbot's webroot, renewed automatically.
+- Let's Encrypt certificates through Certbot's webroot, renewed automatically, also behind a proxy
+  that redirects to HTTPS.
 - Least privilege on the server: after `init`, deploys need no sudo password. A root-owned
   helper performs their few root actions and validates every argument (`DEPLOY_PRIVILEGE`).
 - SSH: host keys always verified (pinned in CI with `DEPLOY_SSH_KNOWN_HOSTS`), keys only,
