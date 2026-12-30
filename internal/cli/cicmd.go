@@ -260,7 +260,10 @@ func (inv *invocation) writeWorkflow(s deploy.Site, setup ci.Setup, ready *deplo
 		ARM64: ready.Platform == "linux/arm64",
 		Sudo:  setup.SudoPassword != "",
 	}
-	if release == "" {
+	switch {
+	case release != "" && commit != "":
+		w.ActionRef = commit + " # " + release
+	case release == "":
 		w.Version, w.ActionRef = "latest", "main"
 		inv.con.Warnf("This is a development build, so the workflow installs the latest release. Pin it to a version before relying on it.")
 	}

@@ -113,9 +113,10 @@ func TestSecrets(t *testing.T) {
 }
 
 func TestWorkflow_Golden(t *testing.T) {
+	const release = "0123456789abcdef0123456789abcdef01234567 # v0.1.0"
 	for name, w := range map[string]ci.Workflow{
-		"github-environment":         {Provider: ci.GitHub, Scope: ci.ScopeEnvironment, Env: "production", Version: "v0.1.0", ActionRef: "v0.1.0"},
-		"github-repository-sudo-arm": {Provider: ci.GitHub, Scope: ci.ScopeRepository, Env: "staging", Version: "v0.1.0", ActionRef: "v0.1.0", ARM64: true, Sudo: true},
+		"github-environment":         {Provider: ci.GitHub, Scope: ci.ScopeEnvironment, Env: "production", Version: "v0.1.0", ActionRef: release},
+		"github-repository-sudo-arm": {Provider: ci.GitHub, Scope: ci.ScopeRepository, Env: "staging", Version: "v0.1.0", ActionRef: release, ARM64: true, Sudo: true},
 		"gitlab":                     {Provider: ci.GitLab, Env: "production", Version: "v0.1.0", ActionRef: "v0.1.0", Sudo: true},
 		"gitlab-staging":             {Provider: ci.GitLab, Env: "staging", Version: "v0.1.0", ActionRef: "v0.1.0"},
 	} {

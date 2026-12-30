@@ -16,7 +16,8 @@ type Workflow struct {
 	Scope    string // GitHub's secret scope
 	Env      string
 	Version  string // the local-deploy release the pipeline installs, such as v0.1.0, or "latest"
-	// ActionRef is the ref of the GitHub Action: the release, or main for a development build.
+	// ActionRef is the ref of the GitHub Action: the release's commit with its version in a
+	// comment, the release's tag when the commit is unknown, or main for a development build.
 	ActionRef string
 	ARM64     bool // the server is arm64, so GitHub runs the job on an arm64 runner
 	Sudo      bool // DEPLOY_PRIVILEGE=sudo with a password: pass DEPLOY_SUDO_PASSWORD

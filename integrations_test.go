@@ -146,6 +146,29 @@ func TestWorkflowsParse(t *testing.T) {
 	}
 }
 
+// A tag can be moved to other code, which would then run with this repository's secrets, or
+// with those of the projects that use the Action. A commit cannot.
+func TestActionsArePinned(t *testing.T) {
+	files := []string{"action.yml"}
+	for _, pattern := range []string{".github/workflows/*.yml", "internal/ci/testdata/github-*.yml"} {
+		matches, _ := filepath.Glob(pattern)
+		files = append(files, matches...)
+	}
+	uses := regexp.MustCompile(`(?m)^\s*(?:- )?uses: (.+)$`)
+	pinned := regexp.MustCompile(`^(\./.*|[\w./-]+@[0-9a-f]{40} # v\S+)$`)
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range uses.FindAllStringSubmatch(string(raw), -1) {
+			if !pinned.MatchString(m[1]) {
+				t.Errorf("%s: pin %q to a commit, with its version in a comment", f, m[1])
+			}
+		}
+	}
+}
+
 func readYAML(t *testing.T, name string, v any) {
 	t.Helper()
 	raw, err := os.ReadFile(name)

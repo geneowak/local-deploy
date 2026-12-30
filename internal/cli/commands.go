@@ -22,6 +22,10 @@ import (
 // -ldflags "-X github.com/geneowak/local-deploy/internal/cli.version=v1.2.3".
 var version string
 
+// commit is the full commit ID of the release, set the same way as version. The workflows
+// that `ci setup` writes pin the Action to it.
+var commit string
+
 func (a *App) newRoot() (*invocation, *cobra.Command) {
 	inv := &invocation{App: a, ci: ciProvider(a.LookupEnv)}
 	root := &cobra.Command{

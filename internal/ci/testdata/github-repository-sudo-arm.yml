@@ -19,8 +19,11 @@ jobs:
       group: deploy-staging
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v5
-      - uses: geneowak/local-deploy@v0.1.0
+      # Actions are pinned to commits, because a version tag can be moved to other code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: geneowak/local-deploy@0123456789abcdef0123456789abcdef01234567 # v0.1.0
         with:
           version: v0.1.0
           config: ${{ secrets.DEPLOY_CONFIG_STAGING }}
