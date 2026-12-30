@@ -194,6 +194,7 @@ func (inv *invocation) site(ctx context.Context, overrides map[string]string) (d
 		return deploy.Site{}, usageError{err}
 	}
 	inv.domain, inv.envFile = f.Config.Domain, file
+	inv.hideServer(f.Config)
 	for _, w := range f.Warnings {
 		inv.con.Warnf("%s", w)
 	}

@@ -104,6 +104,16 @@ func GitHubEscape(s string) string {
 	return strings.NewReplacer("%", "%25", "\r", "%0D", "\n", "%0A").Replace(s)
 }
 
+// Mask hides value in the rest of a GitHub Actions log, which shows *** instead. GitLab only
+// masks variables that its settings mark as masked, so elsewhere this does nothing.
+func (c *Console) Mask(value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.groups == GitHubGroups && value != "" {
+		fmt.Fprintf(c.out, "::add-mask::%s\n", GitHubEscape(value))
+	}
+}
+
 // Interactive reports whether TTY animations and ANSI styling are active.
 func (c *Console) Interactive() bool {
 	return c.interactive

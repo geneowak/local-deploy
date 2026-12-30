@@ -55,6 +55,7 @@ func (a *App) Main(ctx context.Context, args []string) int {
 // --output json, and as the job summary in GitHub Actions.
 func (inv *invocation) report(err error, code int, took time.Duration) {
 	if err != nil {
+		inv.hideDialed(err)
 		if inv.ci == "github" {
 			fmt.Fprintf(inv.Err, "::error::%s\n", ui.GitHubEscape(err.Error())) // also an annotation
 		} else {

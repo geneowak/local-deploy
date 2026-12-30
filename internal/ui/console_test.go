@@ -32,6 +32,21 @@ func TestConsole_GitHubGroups(t *testing.T) {
 	}
 }
 
+func TestConsole_Mask(t *testing.T) {
+	for groups, want := range map[ui.GroupStyle]string{
+		ui.GitHubGroups: "::add-mask::203.0.113.10\n", ui.GitLabSections: "", ui.NoGroups: "",
+	} {
+		var out bytes.Buffer
+		c := ui.NewConsole(&out, true)
+		c.SetGroups(groups)
+		c.Mask("203.0.113.10")
+		c.Mask("") // GitHub warns about an empty mask
+		if out.String() != want {
+			t.Errorf("groups %d: output %q, want %q", groups, out.String(), want)
+		}
+	}
+}
+
 func TestConsole_GitLabSections(t *testing.T) {
 	var out bytes.Buffer
 	c := ui.NewConsole(&out, true)

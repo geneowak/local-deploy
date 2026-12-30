@@ -1,13 +1,18 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/geneowak/local-deploy/internal/config"
 	"github.com/geneowak/local-deploy/internal/deploy"
 	"github.com/geneowak/local-deploy/internal/remote"
 	"github.com/geneowak/local-deploy/internal/ui"
@@ -65,6 +70,66 @@ func TestCIRules(t *testing.T) {
 				t.Fatalf("%v = exit %d, want %d with %q:\n%s", tc.args, code, tc.code, tc.message, ta.err.String())
 			}
 		})
+	}
+}
+
+// Everyone can read the logs of a public repository, so the mask must come before the address.
+func TestGitHubLogHidesTheServer(t *testing.T) {
+	refused := func(ip string) error {
+		addr := &net.TCPAddr{IP: net.ParseIP(ip), Port: 22}
+		return fmt.Errorf("dial ssh: %w", &net.OpError{Op: "dial", Net: "tcp", Addr: addr, Err: errors.New("connection refused")})
+	}
+	for _, tc := range []struct {
+		name, host string
+		ci         string // the variable that names the CI system
+		dial       error
+		masked     []string
+	}{
+		{"an address", "203.0.113.10", "GITHUB_ACTIONS", nil, []string{"203.0.113.10"}},
+		{"a name, and the address in a connection error", "origin.example.net", "GITHUB_ACTIONS", refused("203.0.113.10"), []string{"origin.example.net", "203.0.113.10"}},
+		{"a name that the domain shows", "production.example.com", "GITHUB_ACTIONS", nil, nil},
+		{"the runner itself", "127.0.0.1", "GITHUB_ACTIONS", refused("127.0.0.1"), nil},
+		{"GitLab has no such command", "203.0.113.10", "GITLAB_CI", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := project(t, "spa", "production")
+			ta := newTestApp(t, dir, "", map[string]string{tc.ci: "true", "DEPLOY_SSH_KNOWN_HOSTS": pinnedHost})
+			setHost(t, dir, tc.host)
+			if tc.dial != nil {
+				ta.Connect = func(context.Context, *config.Config, *ui.Prompter) (Conn, error) { return nil, tc.dial }
+			}
+			ta.Main(t.Context(), []string{"deploy", "--force"})
+
+			log := ta.err.String()
+			var masked []string
+			for line := range strings.Lines(log) {
+				if v, ok := strings.CutPrefix(line, "::add-mask::"); ok {
+					masked = append(masked, strings.TrimSpace(v))
+				}
+			}
+			if !slices.Equal(masked, tc.masked) {
+				t.Fatalf("masked %q, want %q:\n%s", masked, tc.masked, log)
+			}
+			for _, v := range masked {
+				if before, _, _ := strings.Cut(log, "::add-mask::"+v); strings.Contains(before, v) {
+					t.Errorf("the log shows %s before it is masked:\n%s", v, log)
+				}
+			}
+		})
+	}
+}
+
+// setHost changes DEPLOY_HOST in the production env file of dir.
+func setHost(t *testing.T, dir, host string) {
+	t.Helper()
+	name := filepath.Join(dir, ".env.deploy.production")
+	data, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = regexp.MustCompile(`(?m)^DEPLOY_HOST=.*$`).ReplaceAll(data, []byte("DEPLOY_HOST="+host))
+	if err := os.WriteFile(name, data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

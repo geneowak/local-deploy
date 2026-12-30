@@ -3,8 +3,11 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"net"
 	"strconv"
+	"strings"
 
+	"github.com/geneowak/local-deploy/internal/config"
 	"github.com/geneowak/local-deploy/internal/deploy"
 	"github.com/geneowak/local-deploy/internal/ui"
 )
@@ -26,6 +29,33 @@ func ciProvider(lookupEnv func(string) (string, bool)) string {
 		return "ci"
 	}
 	return ""
+}
+
+// hideServer keeps the server's address out of a GitHub Actions log. Everyone can read the
+// logs of a public repository, and with the address they can go around a proxy such as
+// Cloudflare. A name that the site's domain already shows, and this machine, stay readable.
+func (inv *invocation) hideServer(cfg *config.Config) {
+	hosts := []string{cfg.Host, cfg.HostName}
+	if cfg.Jump != nil {
+		hosts = append(hosts, cfg.Jump.Host)
+	}
+	for _, h := range hosts {
+		if ip := net.ParseIP(h); h != "localhost" && !ip.IsLoopback() && !strings.Contains(cfg.Domain, h) {
+			inv.con.Mask(h)
+		}
+	}
+}
+
+// hideDialed does the same for the IP address in a connection error: when DEPLOY_HOST is a
+// name, that is the first time the address shows up.
+func (inv *invocation) hideDialed(err error) {
+	var op *net.OpError
+	if inv.con == nil || !errors.As(err, &op) || op.Addr == nil {
+		return
+	}
+	if host, _, err := net.SplitHostPort(op.Addr.String()); err == nil && !net.ParseIP(host).IsLoopback() {
+		inv.con.Mask(host)
+	}
 }
 
 // The rules for CI. Outside CI they change nothing. In CI nothing ever
