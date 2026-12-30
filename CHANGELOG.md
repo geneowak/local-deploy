@@ -7,6 +7,21 @@ settings or behaviour; its entry says how to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- `ci setup --apply` warns when it creates a GitHub Environment, because a new one has no rules and any
+  branch can use its secrets.
+- A guide to [protecting your CI secrets](docs/ci.md#protecting-your-secrets): what each GitHub plan can
+  enforce, which repository settings to change, and what to do when a key leaks.
+
+### Changed
+
+- GitHub Actions logs show `***` instead of the server's address. The logs of a public repository are
+  public.
+- The GitHub workflows that `ci setup` writes pin their actions to commits, and `actions/checkout` no
+  longer leaves its token in the checkout. To get this in an existing project, commit your workflow, run
+  `ci rotate --write-workflow --apply` with the `--secret-scope` you use, and review the diff.
+
 ## [0.1.0-beta.1] - 2026-12-30
 
 The first beta of v0.1.0.

@@ -10,6 +10,7 @@ for running without a person at the keyboard.
 - [`ci setup`](#ci-setup)
 - [GitHub Actions](#github-actions)
 - [GitLab CI](#gitlab-ci)
+- [Protecting your secrets](#protecting-your-secrets)
 - [Rotating and revoking keys](#rotating-and-revoking-keys)
 - [Env files and secrets](#env-files-and-secrets)
 - [Choosing a privilege mode](#choosing-a-privilege-mode)
@@ -110,8 +111,12 @@ reads the same names either way: only the workflow's mapping differs.
 
 `auto`, the default, asks `gh` about the repository. It picks `environment` for public repositories,
 and for private ones that already have the environment. Otherwise it picks `repository` and says why.
-With `--apply` and `environment`, a missing environment is created. An existing one keeps its reviewers
-and branch rules.
+With `--apply` and `environment`, a missing environment is created **without any rules**, so
+[limit it to your branch or tags](#1-choose-where-the-secrets-live) next. An existing one keeps its
+reviewers and branch rules.
+
+Give `ci rotate` the same `--secret-scope` as `ci setup`. With `auto`, a repository that became public
+since then gets its new key in an environment, while its workflow still reads the old repository secret.
 
 ### Option 1: Environment secrets
 
@@ -138,8 +143,11 @@ jobs:
       group: deploy-production
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v5
-      - uses: geneowak/local-deploy@v0.1.0-beta.1
+      # Actions are pinned to commits, because a version tag can be moved to other code.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: geneowak/local-deploy@<commit of the release> # v0.1.0-beta.1
         with:
           version: v0.1.0-beta.1
           config: ${{ secrets.DEPLOY_CONFIG }}
@@ -151,9 +159,9 @@ jobs:
           # DEPLOY_SUDO_PASSWORD: ${{ secrets.DEPLOY_SUDO_PASSWORD }}
 ```
 
-An environment named `production` or `prod` deploys on version tags, any other on pushes to `main`. In the environment's settings you
-can also restrict which branches and tags may deploy, and require a reviewer's approval (public
-repositories, or Enterprise for private ones). GitHub then releases the secrets only to approved runs.
+An environment named `production` or `prod` deploys on version tags, any other on pushes to `main`.
+The environment protects the secrets only once you give it rules: see
+[Protecting your secrets](#protecting-your-secrets).
 
 ### Option 2: Suffixed repository secrets
 
@@ -162,8 +170,10 @@ This is for private repositories on GitHub Free. The job maps the suffixed secre
 
 ```yaml
     steps:
-      - uses: actions/checkout@v5
-      - uses: geneowak/local-deploy@v0.1.0-beta.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: geneowak/local-deploy@<commit of the release> # v0.1.0-beta.1
         with:
           version: v0.1.0-beta.1
           config: ${{ secrets.DEPLOY_CONFIG_PRODUCTION }}
@@ -188,6 +198,8 @@ Know what this gives up. `ci setup` prints these caveats whenever it picks this 
 - **When to switch:** once more than a small, trusted team has write access, use Environments (a
   public repository or a paid plan), or GitLab's protected, environment-scoped variables.
 
+The checklist in [Protecting your secrets](#protecting-your-secrets) matters most with this option.
+
 ### The Action
 
 `uses: geneowak/local-deploy@<version>` installs `local-deploy` and, with `args`, runs it.
@@ -207,6 +219,7 @@ shell code.
 
 A job summary is added for each command: the outcome, the live release and its commit, the duration,
 and any warnings. Each step is a collapsible log group, and warnings and the error are annotations.
+The log shows `***` instead of the server's address.
 
 ## GitLab CI
 
@@ -269,6 +282,111 @@ The image `ghcr.io/geneowak/local-deploy` contains `local-deploy`, the Docker CL
 git. It needs a runner that allows the privileged `docker:dind` service; a shell runner with Docker
 works too, with the binary installed from a release. Protected environments with approvals are a
 paid GitLab feature. On Free, rely on protected variables and protected tags.
+
+## Protecting your secrets
+
+Whoever gets the deploy key can run containers on your server, which is as good as root. Protect it
+like a root password. `local-deploy` already keeps the app's runtime secrets and the sudo password out of
+CI, restricts the key, pins the server's host key, and writes workflows with a read-only token and
+pinned actions. The rest is up to your repository's settings.
+
+### 1. Choose where the secrets live
+
+On GitHub, use an environment whenever your plan has them:
+
+| Repository | Use | Rules GitHub can enforce |
+| :--- | :--- | :--- |
+| Public, any plan | `environment` | Which branches and tags, and a reviewer's approval |
+| Private, on Pro or Team | `environment` | Which branches and tags |
+| Private, on Enterprise | `environment` | Which branches and tags, and a reviewer's approval |
+| Private, on Free | `repository` | None: every branch can read them |
+
+A new environment has no rules, so any branch can use its secrets. Under **Settings → Environments**,
+open it and:
+
+1. Under **Deployment branches and tags**, choose **Selected branches and tags**. Add `main`, or the tag
+   pattern `v*` for a workflow that deploys from tags.
+2. For production, tick **Required reviewers** if your plan has it. If you deploy alone, add yourself and
+   leave **Prevent self-review** off. Each deployment then waits for your click.
+3. Turn off **Allow administrators to bypass configured protection rules**, if your plan shows it.
+
+On GitHub Free, making a public repository private turns its environments off, and deploys lose their
+secrets. Run `ci rotate --secret-scope repository --apply` and change the workflow to
+[option 2](#option-2-suffixed-repository-secrets) before you do.
+
+On GitLab, every plan has protected variables scoped to an environment, which is what `ci setup` makes.
+Protect the default branch and the `v*` tags, or no pipeline gets them.
+
+### 2. Secure the repository
+
+These matter on every plan, and most of all with repository secrets:
+
+- **Give write access to few people and apps.** With repository secrets, anyone with write access can
+  read the production key. That includes GitHub Apps and bots that may change workflows. Turn on
+  two-factor authentication for your account, and require it in your organization.
+- **Protect the branch and tags you deploy from.** Add a ruleset that blocks force pushes and deletions,
+  and requires your checks to pass. Limit who can create `v*` tags if they deploy to production. GitHub
+  Free has rulesets only for public repositories.
+- **Pin every action to a commit.** Someone who takes over an action can move its version tag to code
+  that steals secrets. Once every `uses:` line has a full commit ID, turn on **Settings → Actions →
+  General → Require actions to be pinned to a full-length commit SHA**.
+- **Make the workflow token read-only** on the same page, under **Workflow permissions**. Jobs that need
+  more ask for it with `permissions:`.
+- **Review updates of actions by hand,** and don't take new versions on their first day. Bad releases
+  are often found within days. In `.github/dependabot.yml`:
+
+  ```yaml
+  version: 2
+  updates:
+    - package-ecosystem: github-actions
+      directory: /
+      schedule:
+        interval: weekly
+      cooldown:
+        default-days: 7
+  ```
+
+  Dependabot updates the commit and the comment of `geneowak/local-deploy`, but not the `version:` input
+  below it. Change that line yourself.
+- **Keep the deploy job small.** Every step in it runs on the machine that holds the key. Run
+  `npm install`, tests and linters in another job, and let the deploy job wait for it with `needs:`.
+- **Never check out a pull request's code in a `pull_request_target` or `workflow_run` workflow.** Those
+  run with your secrets, also for pull requests from forks. `pull_request` is safe: forks get no secrets.
+- **Turn on secret scanning and push protection** under **Settings → Advanced Security**, where your
+  plan has them. They stop a key that someone commits by accident.
+
+### 3. Know what your logs show
+
+Everyone can read the logs of a public repository. They show the domain, the image, the commit and the
+names of your settings, but never values of secrets.
+
+- **GitHub:** `local-deploy` tells GitHub to show `***` instead of the server's address, because with it
+  people can go around a proxy such as Cloudflare. Versions up to v0.1.0-beta.1 don't do this. With
+  those, add this step before the Action, with the name of your own secret:
+
+  ```yaml
+  - name: Hide the server's address in the logs
+    env:
+      DEPLOY_CONFIG: ${{ secrets.DEPLOY_CONFIG }}
+    run: |
+      host=$(sed -n 's/^DEPLOY_HOST=//p' <<< "$DEPLOY_CONFIG" | tr -d "\"'")
+      echo "::add-mask::${host:?DEPLOY_HOST is missing in the config}"
+  ```
+
+- **GitLab** only hides values of masked variables. Add one that holds the address, under any name that
+  doesn't start with `DEPLOY_`. In a public project, you can also clear **Settings → CI/CD → General
+  pipelines → Project-based pipeline visibility**, so that only members see the logs.
+- **Before you make a private repository public,** look through its old logs, and delete those that show
+  too much. They become public too.
+- **A hidden address isn't a locked door.** If a proxy guards the site, let the server's firewall accept
+  ports 80 and 443 only from that proxy.
+
+### 4. When a key may have leaked
+
+1. Run `local-deploy ci revoke -e production --all` from your machine. The key stops working at once.
+2. Check the server for containers, users and `authorized_keys` lines you don't know. Whoever had the key
+   could read the site's `shared/.env`, so replace the secrets in it too.
+3. Fix the cause, then run `ci setup` again for a new key.
 
 ## Rotating and revoking keys
 
@@ -369,8 +487,9 @@ submodule needs the first, and one with `enableGitInfo = true` the second, or it
 On GitHub, change the checkout step of the workflow:
 
 ```yaml
-- uses: actions/checkout@v5
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
   with:
+    persist-credentials: false
     submodules: recursive
     fetch-depth: 0 # only for enableGitInfo
 ```
@@ -456,7 +575,8 @@ Be clear about what this protects against and what it does not.
 - **`sudo` mode** stores a full root credential in CI. Use protected environments and branches, a
   password used nowhere else, and change it when CI maintainers change.
 - **Secrets are only as safe as their scope.** Prefer GitHub Environments with reviewers, or GitLab
-  protected variables. With suffixed repository secrets, everyone with write access can read them.
+  protected variables. With suffixed repository secrets, everyone with write access can read them. See
+  [Protecting your secrets](#protecting-your-secrets).
 - **Host keys are pinned, never learned in CI.** A pipeline that cannot verify the server stops.
 
 Stronger isolation, such as rootless Docker or a Unix user per site, is planned after v1. To report

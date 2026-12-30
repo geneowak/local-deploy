@@ -705,6 +705,10 @@ stores the secrets with `gh` (or `glab`) and writes `.github/workflows/deploy-pr
     DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
 ```
 
+The deploy key is as powerful as root on your server. Before you rely on it, go through
+[Protecting your secrets](docs/ci.md#protecting-your-secrets): where to store it on your GitHub or GitLab
+plan, which repository settings to change, and what public logs show.
+
 **[docs/ci.md](docs/ci.md)** is the guide. It covers GitHub Environments versus suffixed repository
 secrets (for GitHub Free private repositories, with their caveats), GitLab variables and the
 `templates/gitlab/deploy.yml` template, key rotation, network access, build caches and arm64

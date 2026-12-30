@@ -54,6 +54,11 @@ deploy user. These are the guarantees and their limits.
 - `sudo` mode in CI stores a full root credential in CI secrets. Prefer `helper` mode.
 - Suffixed GitHub repository secrets are readable by anyone with write access to the repository.
   [docs/ci.md](docs/ci.md#option-2-suffixed-repository-secrets) explains the trade-off.
+- A GitHub Environment protects its secrets only once it has rules. `ci setup --apply` creates it without
+  any, and says so.
+- GitHub Actions logs show `***` instead of the server's address. The logs of a public repository are
+  public.
+- The workflows that `ci setup` writes pin their actions to commits and use a read-only token.
 
 **Releases**
 
@@ -71,6 +76,8 @@ deploy user. These are the guarantees and their limits.
 - Use a dedicated deploy user whose keys and password are used nowhere else.
 - Disable SSH password logins on the server (`PasswordAuthentication no`).
 - Use `helper` mode, which is the default after `init`.
-- In CI, use GitHub Environments with required reviewers, or GitLab protected variables and
-  protected tags.
+- In CI, use GitHub Environments limited to your deploy branch or tags, with required reviewers where
+  your plan has them, or GitLab protected variables and protected tags.
+- Pin every GitHub Action to a commit, make the workflow token read-only, and give few people and apps
+  write access. [Protecting your secrets](docs/ci.md#protecting-your-secrets) has the whole checklist.
 - Run `local-deploy ci rotate` when someone with access to the CI secrets leaves.
