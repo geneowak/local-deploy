@@ -82,6 +82,11 @@ server {
         proxy_cache_bypass $http_upgrade;
 
         proxy_buffering off;
+        # Room for large response headers (cookies, preload links), as Laravel's nginx
+        # configuration gives PHP.
+        proxy_buffer_size 32k;
+        proxy_buffers 8 32k;
+        proxy_busy_buffers_size 64k;
         proxy_read_timeout 60s;
         proxy_send_timeout 60s;
     }
