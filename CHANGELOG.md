@@ -7,6 +7,10 @@ settings or behaviour; its entry says how to upgrade.
 
 ## [Unreleased]
 
+## [0.1.0-beta.2] - 2026-12-31
+
+Deploys from CI protect their secrets better.
+
 ### Added
 
 - `ci setup --apply` warns when it creates a GitHub Environment, because a new one has no rules and any
@@ -69,5 +73,6 @@ The first beta of v0.1.0.
   betas too.
 - Supported servers: Ubuntu 22.04 and 24.04, Debian 12; tested end to end on each.
 
-[Unreleased]: https://github.com/geneowak/local-deploy/compare/v0.1.0-beta.1...HEAD
+[Unreleased]: https://github.com/geneowak/local-deploy/compare/v0.1.0-beta.2...HEAD
+[0.1.0-beta.2]: https://github.com/geneowak/local-deploy/compare/v0.1.0-beta.1...v0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/geneowak/local-deploy/releases/tag/v0.1.0-beta.1
