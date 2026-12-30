@@ -7,7 +7,9 @@ settings or behaviour; its entry says how to upgrade.
 
 ## [Unreleased]
 
-The first release, v0.1.0.
+## [0.1.0-beta.1] - 2026-12-30
+
+The first beta of v0.1.0.
 
 ### Added
 
@@ -42,13 +44,15 @@ The first release, v0.1.0.
   `--output json`, GitHub log groups, annotations and job summaries, GitLab sections, and build
   cache flags. `ci setup` creates a deploy key restricted to one site's ports, and can store
   the secrets with `gh` or `glab` and write the workflow.
-- A GitHub Action (`uses: geneowak/local-deploy@v0`), a GitLab CI template, and the image
+- A GitHub Action (`uses: geneowak/local-deploy@v0.1.0-beta.1`), a GitLab CI template, and the image
   `ghcr.io/geneowak/local-deploy` for both architectures.
 - Releases for Linux and macOS on amd64 and arm64, with checksums, SBOMs, a keyless cosign
   signature, and build provenance attestations. The Action verifies the signature before it
   runs a download.
 - `local-deploy upgrade` replaces the binary with the newest version or a given one, and a notice says
-  when there is one (`LOCAL_DEPLOY_NO_UPDATE_CHECK=1` turns it off). Nothing installs by itself.
+  when there is one (`LOCAL_DEPLOY_NO_UPDATE_CHECK=1` turns it off). Nothing installs by itself. A beta is offered newer
+  betas too.
 - Supported servers: Ubuntu 22.04 and 24.04, Debian 12; tested end to end on each.
 
-[Unreleased]: https://github.com/geneowak/local-deploy/commits/main
+[Unreleased]: https://github.com/geneowak/local-deploy/compare/v0.1.0-beta.1...HEAD
+[0.1.0-beta.1]: https://github.com/geneowak/local-deploy/releases/tag/v0.1.0-beta.1

@@ -139,9 +139,9 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
-      - uses: geneowak/local-deploy@v0.1.0
+      - uses: geneowak/local-deploy@v0.1.0-beta.1
         with:
-          version: v0.1.0
+          version: v0.1.0-beta.1
           config: ${{ secrets.DEPLOY_CONFIG }}
           args: deploy --force
         env:
@@ -163,9 +163,9 @@ This is for private repositories on GitHub Free. The job maps the suffixed secre
 ```yaml
     steps:
       - uses: actions/checkout@v5
-      - uses: geneowak/local-deploy@v0.1.0
+      - uses: geneowak/local-deploy@v0.1.0-beta.1
         with:
-          version: v0.1.0
+          version: v0.1.0-beta.1
           config: ${{ secrets.DEPLOY_CONFIG_PRODUCTION }}
           args: deploy --force
         env:
@@ -231,7 +231,7 @@ include:
 ```yaml
 deploy-production:
   stage: deploy
-  image: ghcr.io/geneowak/local-deploy:v0.1.0
+  image: ghcr.io/geneowak/local-deploy:v0.1.0-beta.1
   # The build runs in Docker-in-Docker, over TLS.
   services:
     - docker:29-dind
@@ -254,10 +254,10 @@ Instead of a generated file, you can include the template from this repository, 
 
 ```yaml
 include:
-  - remote: https://raw.githubusercontent.com/geneowak/local-deploy/v0.1.0/templates/gitlab/deploy.yml
+  - remote: https://raw.githubusercontent.com/geneowak/local-deploy/v0.1.0-beta.1/templates/gitlab/deploy.yml
     inputs:
       environment: production
-      version: v0.1.0
+      version: v0.1.0-beta.1
       # args: deploy --force   (the default)
 ```
 
