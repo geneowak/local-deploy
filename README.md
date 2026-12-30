@@ -250,7 +250,7 @@ local-deploy <command> [-e <env>] [flags]
 | `status` | Show the live release and where it came from, the last five deploys, rollbacks and destroys, slot health, containers and certificate. `--output json` for scripts. |
 | `logs` | Show container logs: the live slot by default, `--service <name>`, or `--all`; `-f` to follow. |
 | `rollback` | Move traffic back to the previous release, if the driver allows it. |
-| `ssl` | Get or renew a Let's Encrypt certificate and serve the site over HTTPS. Certbot answers the challenge from a webroot, so it never edits nginx files, and reloads nginx after each automatic renewal. |
+| `ssl` | Get or renew a Let's Encrypt certificate and serve the site over HTTPS. It first rewrites the site's nginx files, replacing edits made on the server. Certbot answers the challenge from a webroot, so it never edits nginx files, and reloads nginx after each automatic renewal. |
 | `destroy` | Take the site offline but keep its data, so that `deploy` brings it back. |
 | `cleanup` | After `destroy`, permanently delete the site's volumes, data and certificates. |
 | `ci setup --provider github\|gitlab` | Optional, for [deploys from CI](#deploying-from-ci): create a deploy key that can only reach this site, and print the secrets a pipeline needs. `--apply` stores them with `gh` or `glab`; `--write-workflow` writes the workflow file. |

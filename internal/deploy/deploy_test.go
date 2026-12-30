@@ -290,3 +290,32 @@ func TestDeploy_BuildCacheAndEmulation(t *testing.T) {
 		t.Fatalf("emulated build: err %v (hint %q)\n%s", err, ui.Hint(err), e.out.String())
 	}
 }
+
+// `ssl` also repairs the site's nginx files, even when Certbot then fails, and never takes
+// HTTPS away from a site that has a certificate.
+func TestSSL_RewritesNginxSiteFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		enabled, cert, tls bool
+	}{
+		{name: "first certificate"},
+		{name: "renewal", enabled: true, cert: true, tls: true},
+		{name: "certificate gone", enabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv()
+			s := liveSite(t, "laravel", e)
+			st := activeState(s)
+			st.SSLEnabled = tc.enabled
+			mustSaveState(t, e.host, s, st)
+			e.proxy.certExists = tc.cert
+			e.proxy.failTLS = true
+			if err := deploy.SSL(t.Context(), e.deps(""), s, deploy.SSLOptions{Force: true}); err == nil {
+				t.Fatal("SSL succeeded although certbot failed")
+			}
+			if a := e.proxy.applied; len(a) != 1 || a[0].TLS != tc.tls || a[0].Port != st.ActivePort() {
+				t.Fatalf("applied %+v, want one site with TLS=%v", a, tc.tls)
+			}
+		})
+	}
+}

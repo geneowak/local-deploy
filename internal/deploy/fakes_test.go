@@ -318,6 +318,7 @@ type fakeProxy struct {
 	failApply    bool // ApplySite fails, as when nginx -t rejects the site
 	lostReply    bool // ApplySite and SwitchUpstream move traffic, but report an error once
 	failSwitch   bool // SwitchUpstream fails, changing nothing
+	failTLS      bool // EnableTLS fails, as when the challenge does not arrive
 	live         int  // the port nginx sends traffic to
 }
 
@@ -359,6 +360,9 @@ func (p *fakeProxy) SwitchUpstream(_ context.Context, site proxy.Site) error {
 }
 
 func (p *fakeProxy) EnableTLS(_ context.Context, site proxy.Site, _ string) error {
+	if p.failTLS {
+		return errors.New("simulated certbot failure")
+	}
 	p.certExists, p.siteExists = true, true
 	p.tls = append(p.tls, site)
 	return nil

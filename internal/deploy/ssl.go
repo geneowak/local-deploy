@@ -47,6 +47,9 @@ func SSL(ctx context.Context, d Deps, s Site, opts SSLOptions) error {
 func enableTLS(ctx context.Context, d Deps, s Site, st *State) error {
 	cfg := s.Config
 	d.Console.Stepf("Requesting a Let's Encrypt certificate for %s", cfg.Domain)
+	if err := rewriteSite(ctx, d, s, st); err != nil {
+		return err
+	}
 	if err := d.Proxy.EnableTLS(ctx, s.proxySite(st.ActivePort(), true), cfg.SSLEmail); err != nil {
 		return err
 	}
@@ -56,4 +59,19 @@ func enableTLS(ctx context.Context, d Deps, s Site, st *State) error {
 	}
 	d.Console.Successf("HTTPS enabled for %s", cfg.Domain)
 	return nil
+}
+
+// rewriteSite writes the site's nginx files before Certbot runs, which replaces stale or
+// hand-edited ones that could keep it from answering the challenge. A site that already
+// serves HTTPS keeps doing so, unless its certificate is gone and nginx would refuse it.
+func rewriteSite(ctx context.Context, d Deps, s Site, st *State) error {
+	tls := st.SSLEnabled
+	if tls {
+		status, err := d.Proxy.Status(ctx, s.proxySite(st.ActivePort(), true))
+		if err != nil {
+			return err
+		}
+		tls = status.CertExists
+	}
+	return d.Proxy.ApplySite(ctx, s.proxySite(st.ActivePort(), tls))
 }
