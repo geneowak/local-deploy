@@ -84,6 +84,11 @@ docker_signs:
     output: true
 
 release:
+  # An admin publishes the draft by hand, because only GitHub's website can list a release on
+  # the Marketplace. Publishing locks the files and the tag: the repository has immutable
+  # releases, so a mistake needs a new version.
+  draft: true
+  replace_existing_draft: true # when the workflow runs again
   prerelease: auto
   footer: |
     **Verify** the download: `sha256sum --ignore-missing -c checksums.txt`, and its signature with

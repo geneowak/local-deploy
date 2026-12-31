@@ -7,6 +7,10 @@ settings or behaviour; its entry says how to upgrade.
 
 ## [Unreleased]
 
+### Added
+
+- Releases are immutable from the next one on: once published, their files and tag cannot change.
+
 ## [0.1.0-beta.3] - 2026-12-31
 
 ### Changed

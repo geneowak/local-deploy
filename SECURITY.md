@@ -62,6 +62,8 @@ deploy user. These are the guarantees and their limits.
 
 **Releases**
 
+- Releases after v0.1.0-beta.3 are immutable: GitHub refuses to change their files or move their tag.
+  `gh release verify <version> --repo geneowak/local-deploy` checks GitHub's attestation of one.
 - Release archives come with `checksums.txt`, and the GitHub Action verifies the archive against it
   before running it. Signed checksums (cosign) and an SBOM are part of the release process.
 - `local-deploy upgrade` checks a release download against `checksums.txt`, but not the signature. That

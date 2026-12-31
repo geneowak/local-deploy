@@ -1,4 +1,5 @@
-# Publishes a release when a version tag is pushed: `git tag v0.1.0 && git push origin v0.1.0`.
+# Drafts a release when a version tag is pushed: `git tag v0.1.0 && git push origin v0.1.0`.
+# An admin then publishes it on GitHub, which locks it; the run's summary says how.
 # GoReleaser (.goreleaser.yaml) builds the archives, checksums.txt and its keyless cosign
 # signature, SBOMs and the multi-arch image, then this job attests their provenance.
 # Moving the major tag (v0) that `uses: geneowak/local-deploy@v0` follows is left to an
@@ -60,14 +61,18 @@ jobs:
 
       # `uses: geneowak/local-deploy@v0` follows the newest v0.x.y release; pre-releases
       # (v0.2.0-rc.1) leave it alone.
-      - name: Say how to move the major tag
-        if: ${{ !contains(github.ref_name, '-') }}
+      - name: Say how to publish the draft
         env:
           TAG: ${{ github.ref_name }}
         run: |
           {
-            echo "To point \`${TAG%%.*}\` at $TAG, an admin runs:"
-            echo '```sh'
-            echo "git push origin +$GITHUB_SHA:refs/tags/${TAG%%.*}"
-            echo '```'
+            echo "The release $TAG is a **draft**. To publish it:"
+            echo
+            echo "1. Open the [releases]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases) and edit the draft of $TAG."
+            echo "2. Tick **Publish this Action to the GitHub Marketplace**."
+            echo "3. Click **Publish release**. Its files and tag can never change after that."
+            case $TAG in
+              *-*) ;; # a pre-release
+              *) echo "4. Point \`${TAG%%.*}\` at it: \`git push origin +$GITHUB_SHA:refs/tags/${TAG%%.*}\`" ;;
+            esac
           } >> "$GITHUB_STEP_SUMMARY"
