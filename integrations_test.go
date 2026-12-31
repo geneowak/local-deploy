@@ -20,7 +20,8 @@ import (
 
 func TestActionInputs(t *testing.T) {
 	var action struct {
-		Inputs map[string]struct {
+		Name, Description string
+		Inputs            map[string]struct {
 			Required bool
 		}
 		Runs struct {
@@ -34,6 +35,10 @@ func TestActionInputs(t *testing.T) {
 	readYAML(t, "action.yml", &action)
 	if action.Runs.Using != "composite" {
 		t.Fatalf("runs.using = %q", action.Runs.Using)
+	}
+	// Another account owns github.com/local-deploy, so the Marketplace refuses that name.
+	if action.Name == "" || action.Name == "local-deploy" || action.Description == "" || len(action.Description) > 125 {
+		t.Errorf("name %q or description %q does not suit the GitHub Marketplace", action.Name, action.Description)
 	}
 	for _, name := range []string{"version", "config", "args", "working-directory", "verify-signature", "binary"} {
 		if _, ok := action.Inputs[name]; !ok {

@@ -10,6 +10,10 @@ and switches nginx to it once it is healthy.
 
 > `local-deploy` is pre-1.0. Command names and settings may still change between minor versions.
 
+**Here for the GitHub Action?** Set up the server and deploy once from your machine
+([Quickstart](#quickstart)), then let `local-deploy ci setup` write the workflow and its secrets:
+[Deploying from CI](#deploying-from-ci).
+
 ## Contents
 
 1. [Why](#why)

@@ -1,5 +1,6 @@
-name: local-deploy
-description: Install a pinned local-deploy release and, optionally, run a command such as `deploy --force`.
+# The Marketplace refuses names of GitHub accounts, and `local-deploy` is an organization.
+name: local-deploy over SSH
+description: Zero-downtime Docker deploys to your own server over SSH, without a registry.
 author: geneowak
 branding:
   icon: upload-cloud
