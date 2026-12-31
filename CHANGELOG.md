@@ -7,6 +7,13 @@ settings or behaviour; its entry says how to upgrade.
 
 ## [Unreleased]
 
+## [0.1.0-beta.3] - 2026-12-31
+
+### Changed
+
+- The GitHub Action is named *local-deploy over SSH*, for the GitHub Marketplace. Workflows stay as they
+  are: `uses: geneowak/local-deploy@<version>` does not depend on the name.
+
 ## [0.1.0-beta.2] - 2026-12-31
 
 Deploys from CI protect their secrets better.
@@ -73,6 +80,7 @@ The first beta of v0.1.0.
   betas too.
 - Supported servers: Ubuntu 22.04 and 24.04, Debian 12; tested end to end on each.
 
-[Unreleased]: https://github.com/geneowak/local-deploy/compare/v0.1.0-beta.2...HEAD
+[Unreleased]: https://github.com/geneowak/local-deploy/compare/v0.1.0-beta.3...HEAD
+[0.1.0-beta.3]: https://github.com/geneowak/local-deploy/compare/v0.1.0-beta.2...v0.1.0-beta.3
 [0.1.0-beta.2]: https://github.com/geneowak/local-deploy/compare/v0.1.0-beta.1...v0.1.0-beta.2
 [0.1.0-beta.1]: https://github.com/geneowak/local-deploy/releases/tag/v0.1.0-beta.1

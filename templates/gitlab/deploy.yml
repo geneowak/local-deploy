@@ -1,10 +1,10 @@
 # local-deploy for GitLab CI: one deploy job for one environment.
 #
 #   include:
-#     - remote: https://raw.githubusercontent.com/geneowak/local-deploy/v0.1.0-beta.2/templates/gitlab/deploy.yml
+#     - remote: https://raw.githubusercontent.com/geneowak/local-deploy/v0.1.0-beta.3/templates/gitlab/deploy.yml
 #       inputs:
 #         environment: production
-#         version: v0.1.0-beta.2
+#         version: v0.1.0-beta.3
 #
 # Pin the URL and `version` to the same release. The job runs `local-deploy <args>` with
 # the CI config from DEPLOY_CONFIG. Store DEPLOY_CONFIG, DEPLOY_SSH_KEY_FILE and

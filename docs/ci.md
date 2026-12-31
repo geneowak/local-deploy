@@ -147,9 +147,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: geneowak/local-deploy@<commit of the release> # v0.1.0-beta.2
+      - uses: geneowak/local-deploy@<commit of the release> # v0.1.0-beta.3
         with:
-          version: v0.1.0-beta.2
+          version: v0.1.0-beta.3
           config: ${{ secrets.DEPLOY_CONFIG }}
           args: deploy --force
         env:
@@ -173,9 +173,9 @@ This is for private repositories on GitHub Free. The job maps the suffixed secre
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: geneowak/local-deploy@<commit of the release> # v0.1.0-beta.2
+      - uses: geneowak/local-deploy@<commit of the release> # v0.1.0-beta.3
         with:
-          version: v0.1.0-beta.2
+          version: v0.1.0-beta.3
           config: ${{ secrets.DEPLOY_CONFIG_PRODUCTION }}
           args: deploy --force
         env:
@@ -244,7 +244,7 @@ include:
 ```yaml
 deploy-production:
   stage: deploy
-  image: ghcr.io/geneowak/local-deploy:v0.1.0-beta.2
+  image: ghcr.io/geneowak/local-deploy:v0.1.0-beta.3
   # The build runs in Docker-in-Docker, over TLS.
   services:
     - docker:29-dind
@@ -267,10 +267,10 @@ Instead of a generated file, you can include the template from this repository, 
 
 ```yaml
 include:
-  - remote: https://raw.githubusercontent.com/geneowak/local-deploy/v0.1.0-beta.2/templates/gitlab/deploy.yml
+  - remote: https://raw.githubusercontent.com/geneowak/local-deploy/v0.1.0-beta.3/templates/gitlab/deploy.yml
     inputs:
       environment: production
-      version: v0.1.0-beta.2
+      version: v0.1.0-beta.3
       # args: deploy --force   (the default)
 ```
 

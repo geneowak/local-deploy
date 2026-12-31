@@ -130,7 +130,7 @@ Download a release for Linux or macOS (`amd64` or `arm64`) from the
 [releases page](https://github.com/geneowak/local-deploy/releases), and check it before running it:
 
 ```sh
-v=0.1.0-beta.2; os=$(uname -s | tr A-Z a-z); arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
+v=0.1.0-beta.3; os=$(uname -s | tr A-Z a-z); arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 base=https://github.com/geneowak/local-deploy/releases/download/v$v
 curl -fsSLO "$base/local-deploy_${v}_${os}_${arch}.tar.gz" -O "$base/checksums.txt"
 sha256sum --ignore-missing -c checksums.txt   # macOS: shasum -a 256 --ignore-missing -c checksums.txt
@@ -172,11 +172,11 @@ When a newer version exists, commands end with a notice. Nothing is installed un
 ```sh
 local-deploy upgrade            # the newest version
 local-deploy upgrade --check    # only say whether there is one
-local-deploy upgrade v0.1.0-beta.2   # this version, also an older one
+local-deploy upgrade v0.1.0-beta.3   # this version, also an older one
 local-deploy upgrade main       # the newest commit, built with Go
 ```
 
-Running a beta such as `v0.1.0-beta.2`, you are offered newer betas as well as releases. Running a
+Running a beta such as `v0.1.0-beta.3`, you are offered newer betas as well as releases. Running a
 release, you are offered releases only.
 
 `upgrade` replaces the binary you ran: with a release download checked against its `checksums.txt`, or
@@ -699,9 +699,9 @@ verified connection, reduces the env file to a CI config without credentials or 
 stores the secrets with `gh` (or `glab`) and writes `.github/workflows/deploy-production.yml`:
 
 ```yaml
-- uses: geneowak/local-deploy@v0.1.0-beta.2
+- uses: geneowak/local-deploy@v0.1.0-beta.3
   with:
-    version: v0.1.0-beta.2
+    version: v0.1.0-beta.3
     config: ${{ secrets.DEPLOY_CONFIG }}
     args: deploy --force
   env:
