@@ -1,14 +1,15 @@
 # Publishes a release when a version tag is pushed: `git tag v0.1.0 && git push origin v0.1.0`.
 # GoReleaser (.goreleaser.yaml) builds the archives, checksums.txt and its keyless cosign
-# signature, SBOMs and the multi-arch image, then this job attests their provenance and
-# moves the major tag (v0) that `uses: geneowak/local-deploy@v0` follows.
+# signature, SBOMs and the multi-arch image, then this job attests their provenance.
+# Moving the major tag (v0) that `uses: geneowak/local-deploy@v0` follows is left to an
+# admin: only admins may touch v* tags, and the workflow's token is not one.
 #
 # Third-party actions are pinned by commit, since this job can write releases and packages.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*.*"] # not v0, which moves to a commit that is already released
 
 permissions:
   contents: read
@@ -17,7 +18,7 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     permissions:
-      contents: write # the GitHub release, and moving the major tag
+      contents: write # the GitHub release
       packages: write # ghcr.io/geneowak/local-deploy
       id-token: write # keyless signing and attestations
       attestations: write
@@ -59,16 +60,14 @@ jobs:
 
       # `uses: geneowak/local-deploy@v0` follows the newest v0.x.y release; pre-releases
       # (v0.2.0-rc.1) leave it alone.
-      - name: Move the major tag
+      - name: Say how to move the major tag
         if: ${{ !contains(github.ref_name, '-') }}
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
-          major="${TAG%%.*}"
-          if gh api "repos/$GITHUB_REPOSITORY/git/refs/tags/$major" --silent 2>/dev/null; then
-            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$major" -f sha="$GITHUB_SHA" -F force=true --silent
-          else
-            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$major" -f sha="$GITHUB_SHA" --silent
-          fi
-          echo "$major now points at $TAG ($GITHUB_SHA)"
+          {
+            echo "To point \`${TAG%%.*}\` at $TAG, an admin runs:"
+            echo '```sh'
+            echo "git push origin +$GITHUB_SHA:refs/tags/${TAG%%.*}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
