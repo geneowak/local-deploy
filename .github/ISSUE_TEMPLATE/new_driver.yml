@@ -48,9 +48,3 @@ body:
       description: >-
         Build-time variables the frontend needs (their prefixes), directories that must outlive
         releases (uploads, media, SQLite), and worker processes (queues, schedulers).
-  - type: checkboxes
-    id: contribute
-    attributes:
-      label: Contributing
-      options:
-        - label: I would like to write this driver, with its conformance tests.

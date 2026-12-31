@@ -22,9 +22,3 @@ body:
     attributes:
       label: Alternatives
       description: Workarounds you use now, or other ways to solve it.
-  - type: checkboxes
-    id: contribute
-    attributes:
-      label: Contributing
-      options:
-        - label: I would like to implement this (see CONTRIBUTING.md).

@@ -9,6 +9,9 @@ Before writing one, check whether the `generic` driver plus a few `DEPLOY_*` set
 deploys your app. A dedicated driver is worth it when it adds safer defaults, a good scaffold, or a
 framework rule (for example Laravel's `APP_KEY` rotation).
 
+Only collaborators can open pull requests. If you are not one, request the driver with an
+[issue](https://github.com/geneowak/local-deploy/issues/new/choose), or follow this guide in your own copy.
+
 This guide builds a `django` driver as the example.
 
 ## 1. Copy the generic driver

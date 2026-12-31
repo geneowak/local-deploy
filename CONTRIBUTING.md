@@ -1,23 +1,26 @@
 # Contributing
 
-> **Pull requests are turned off for now**, until the project is ready to review them. Bug reports,
-> feature requests and driver requests are welcome as
-> [issues](https://github.com/geneowak/local-deploy/issues/new/choose). The rest of this page is for
-> when pull requests open.
+Thank you for helping. Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
-Thank you for helping. Everyone taking part
-follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+**Only collaborators can open pull requests.** Everyone is welcome to:
 
-## Before you start
+- open an [issue](https://github.com/geneowak/local-deploy/issues/new/choose) for a bug, a feature or a
+  new driver;
+- start a [discussion](https://github.com/geneowak/local-deploy/discussions) for a question or an idea.
+
+## Before you open an issue
 
 - For a bug, open an issue with the command you ran, the output (with `-v`), your OS, and the
   server's distribution and nginx versions. **Remove hostnames, IPs and secrets** from what you paste, and
   never attach an `.env.deploy.*` file.
-- For a new feature or driver, open an issue first so we can agree on the shape before you write it.
+- For a new feature or driver, describe what you need and how you work around it today. Collaborators open
+  one too, to agree on the shape before writing it.
 - Security problems: do not open a public issue. Use GitHub's private vulnerability reporting
   ("Security" tab → "Report a vulnerability").
 
 ## Development setup
+
+The rest of this page is for collaborators, and for anyone who changes their own copy.
 
 You need Go (the version in `go.mod`) and Docker.
 
